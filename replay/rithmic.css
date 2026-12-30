@@ -35,6 +35,8 @@ body.rit #corePrefs .perpStudy{display:flex}
 .rit #ritPerf{white-space:pre-line;line-height:1.7;margin-top:6px;color:#a5bad4}
 .rit #ritPerf.fault{color:#ff9898}
 .rit #ritPlayer>div{display:flex;justify-content:space-between;margin:0 0 7px;color:#ffd07b}
+.rit #ritPlayer #ritSeek{width:88px}
+.rit #ritPlayer #ritWarning{color:#ffce88}
 .rit #ritPlayer :is(select,button){font-size:12px;padding:4px 6px}
 /* MBO events. This markup exists only in ATAS X mode. */
 .rit #ritMbo{background:none;border:0;border-bottom:1px solid #2b3951;border-radius:0;padding-bottom:8px;margin-bottom:6px}

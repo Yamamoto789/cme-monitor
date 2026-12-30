@@ -130,3 +130,36 @@ assert.equal(large.tradeCount,600000);
 assert.equal(large.volume,large.trades.length*10);
 console.log(`history: ok (600k trades, 3600 snapshots x 400 levels: build ${built.toFixed(0)} ms, `+
   `jump ${jumped.toFixed(0)} ms, step ${stepped.toFixed(3)} ms)`);
+
+// Sliced indexing gives the same book, stays interruptible and can be cancelled.
+async function sliced(){
+  const same=async(input,time)=>{
+    const direct=new HistoryBook(structuredClone(input)).seek(time);
+    const built=await HistoryBook.build(structuredClone(input),undefined,time);
+    assert.deepEqual(copy(built),copy(direct));
+    assert.deepEqual(copy(built.seek(built.start)),copy(direct.seek(direct.start)),'rewind');
+    assert.deepEqual(copy(built.seek(built.end)),copy(direct.seek(direct.end)),'forward');
+  };
+  for(const time of [-Infinity,Infinity,day,day+3500])await same(chunks,time);
+  await same([],Infinity);
+  // Overlapping, unordered chunks larger than one merge step, against a plain stable sort.
+  const mixed=[0,1,2].map(c=>({start:0,end:9000,frames:[],
+    trades:Array.from({length:5000},(_,i)=>trade(rand(9000),c*5000+i,'BA?'[rand(3)],1+rand(9)))}));
+  await same(mixed,Infinity);
+  assert.deepEqual(new HistoryBook(mixed)._trades.map(t=>t.id),
+    mixed.flatMap(c=>c.trades).sort((a,b)=>a.ms-b.ms).map(t=>t.id),'stable order');
+
+  const dense=Array.from({length:4},(_,c)=>({start:c*300000,end:(c+1)*300000,
+    trades:Array.from({length:7500},(_,i)=>trade(c*300000+i*40,c*7500+i)),
+    frames:Array.from({length:300},(_,i)=>frame(c*300000+i*1000,
+      Array.from({length:162},(_,p)=>[(p<81?'B':'A')+(1000+p),1+(i*31+p*7)%89]),1000,1162))}));
+  // Node drains message ports in one turn, so count the pauses here. history-browser-test.cjs times real tasks.
+  let last=performance.now(),longest=0,pauses=0;
+  await HistoryBook.build(dense,()=>{const now=performance.now();longest=Math.max(longest,now-last);last=now;pauses++},Infinity);
+  assert(pauses>3,'indexing pauses');
+  let checks=0;
+  await assert.rejects(HistoryBook.build(dense,()=>{if(++checks===4)throw Error('stopped')},Infinity),/stopped/);
+  assert.equal(checks,4,'no work after cancelling');
+  console.log(`sliced history: ok (30k trades, 1200 snapshots x 162 levels: ${pauses} slices, longest ${longest.toFixed(0)} ms)`);
+}
+sliced().catch(e=>{console.error(e);process.exitCode=1});

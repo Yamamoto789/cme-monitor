@@ -70,12 +70,14 @@ async function loadOnline(symbol:string,from:number,to:number,extend=false){
       if(earlier.length+prior.tradeCount!>TICK_MAX_TRADES)throw Error('合計超過 10 萬組聚合成交，請另選更早的區間');
       rows=earlier.concat(prior._trades as Tick[]);to=prior.interval!.to;
     }
-    const book=new HistoryBook([{trades:rows,start:rows[0].ms,end:rows.at(-1)!.ms}]);
+    const book=await HistoryBook.build([{trades:rows,start:rows[0].ms,end:rows.at(-1)!.ms}],
+      ()=>ctrl.signal.throwIfAborted(),extend?prior.time:Infinity);
+    ctrl.signal.throwIfAborted();
+    if(r!==prior||online.controller!==ctrl)return;
     book.interval={symbol,from,to,step};
-    book.seek(extend?prior.time:book.end);
     online.controller=null;
     if(!extend){
-      Object.assign(archive,{symbol,pages:[],index:-1,switching:false});
+      Object.assign(archive,{symbol,pages:[],index:-1});
       $('savedSource').textContent=symbol+' 永續 · 聚合成交';
       $('source').value='saved';connect(book);
       if(mode!=='footprint')$('modes').querySelector<HTMLElement>('[data-mode="footprint"]')!.click();

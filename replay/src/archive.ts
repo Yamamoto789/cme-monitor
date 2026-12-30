@@ -1,13 +1,15 @@
 interface ArchiveDay {symbol:string;day:number;blocks:BlockInfo[]}
 interface ArchiveWriter {
   symbol:string;state:string;trades:number;frames:number;work:Promise<unknown>;pending:number;
-  polling?:Promise<void>|null;stop?:()=>void;finish?:()=>Promise<void>;
+  hole?:string;polling?:Promise<void>|null;stop?:()=>void;finish?:()=>Promise<void>;
 }
 interface ArchiveState {
   pages:(BlockPage|DayPage)[];index:number;token:number;writers:ArchiveWriter[];running:boolean;importer:AbortController|null;loading:boolean;
-  symbol?:string;days?:ArchiveDay[];day?:DaySession|null;from?:number;to?:number;switching?:boolean;
+  loader:AbortController|null;symbol?:string;days?:ArchiveDay[];day?:DaySession|null;from?:number;to?:number;
 }
-const archive:ArchiveState={pages:[],index:-1,token:0,writers:[],running:false,importer:null,loading:false};
+/** A range waiting for its first page. chunks holds that page when it is already read. */
+interface ArchiveSession {symbol:string;pages:(BlockPage|DayPage)[];from:number;to:number;day:DaySession|null;chunks?:HistoryChunk[]}
+const archive:ArchiveState={pages:[],index:-1,token:0,writers:[],running:false,importer:null,loading:false,loader:null};
 let archived=false;
 const coin=()=>archived?archive.symbol!:'BTCUSDT';
 const unit=()=>coin()==='ETHUSDT'?'mETH':'mBTC';
@@ -27,9 +29,11 @@ $('archiveToggle').onclick=()=>archiveVisible($('archivePanel').hidden as boolea
 $('refreshArchive').onclick=()=>refreshArchive();
 async function refreshArchive(){
   try{
-    const groups=new Map<string,ArchiveDay>();
+    const groups=new Map<string,ArchiveDay>(),reports:string[]=[];
     for(const symbol of markets){
-      for(const b of await listBlocks(symbol)){
+      const blocks=await listBlocks(symbol);
+      if(blocks.length)reports.push(symbol+' · '+describeGaps(blockGaps(blocks)));
+      for(const b of blocks){
         const day=Math.floor(b.base/DAY)*DAY,key=symbol+day;
         if(!groups.has(key))groups.set(key,{symbol,day,blocks:[]});
         groups.get(key)!.blocks.push(b);
@@ -37,6 +41,7 @@ async function refreshArchive(){
     }
     const days=[...groups.values()].sort((a,b)=>b.day-a.day);
     archive.days=days;
+    $('archiveGaps').textContent=reports.join('\n');
     const table=days.map(({symbol,day,blocks},i)=>{
       const {total,frames,missing}=summarizeBlocks(blocks);
       const first=blocks[0].start,last=blocks.at(-1)!.end;
@@ -62,6 +67,8 @@ $('archiveDays').onclick=async e=>{
     await refreshArchive();archiveMsg('已刪除選取的商品日');
   }catch(err){archiveMsg((err as Error).message,true)}
 };
+/** An import refused before its first write. */
+class UnwrittenError extends Error {}
 async function fillArchive(task:(signal:AbortSignal)=>Promise<unknown>){
   if(archive.importer)return;
   const controller=archive.importer=new AbortController();
@@ -70,7 +77,8 @@ async function fillArchive(task:(signal:AbortSignal)=>Promise<unknown>){
   try{await task(controller.signal)}
   catch(e){
     $('fillState').classList.add('error');
-    $('fillState').textContent=(controller.signal.aborted?'已取消':(e as Error).message)+' · 已提交的批次保留，可重新匯入去重';
+    $('fillState').textContent=controller.signal.aborted?'已取消 · 已提交的批次保留，可重新匯入去重':
+      (e as Error).message+(e instanceof UnwrittenError?' · 本次未寫入任何資料':' · 已提交的批次保留，可重新匯入去重');
   }finally{
     archive.importer=null;$('cancelImport').hidden=true;
     $('importAgent').disabled=$('fillRecent').disabled=$('importDaily').disabled=false;await refreshArchive();
@@ -87,7 +95,7 @@ $('fillRecent').onclick=()=>fillArchive(async signal=>{
   const symbol=$('fillSymbol').value;
   const result=await recentTrades(symbol,signal);
   if(result.first!=null)setBounds(symbol,result.first,result.last!);
-  $('fillState').textContent=symbol+' · 新增 '+num(result.added)+' 筆 · 不含深度';
+  $('fillState').textContent=symbol+' · 新增 '+num(result.added)+' 筆 · 不含深度'+tradeGapText(result.gap);
 });
 $('importDaily').onclick=()=>$('zipInput').click();
 $('zipInput').onchange=e=>{
@@ -106,9 +114,12 @@ $('zipInput').onchange=e=>{
     $('archiveStart').value=$('archiveEnd').value='';
   });
 };
+function tradeGapText(h:TradeHole|null){
+  return h?' · 近期回補未涵蓋 '+num(h.count)+' 筆（'+fullUtc(h.from)+' – '+fullUtc(h.to)+' UTC），可匯入日檔核對':'';
+}
 function recLabel(){
   if(!archive.running)return;
-  $('recState').textContent=archive.writers.map(w=>w.symbol+' '+w.state+' · '+num(w.trades)+' 筆 / '+num(w.frames)+' 幀').join('　');
+  $('recState').textContent=archive.writers.map(w=>w.symbol+' '+w.state+' · '+num(w.trades)+' 筆 / '+num(w.frames)+' 幀'+(w.hole??'')).join('　');
 }
 function startWriter(symbol:string){
   const w:ArchiveWriter={symbol,state:'同步中',trades:0,frames:0,work:Promise.resolve(),pending:0};
@@ -118,7 +129,7 @@ function startWriter(symbol:string){
   function pollRaw(){
     if(w.polling)return;
     lastPoll=Date.now();
-    w.polling=recentTrades(symbol).then(({added})=>{w.trades+=added;recLabel()})
+    w.polling=recentTrades(symbol).then(({added,gap})=>{w.trades+=added;if(gap)w.hole=tradeGapText(gap);recLabel()})
       .catch(()=>{w.state='錄製中 · 近期回補失敗';recLabel()}).finally(()=>{w.polling=null});
   }
   function fail(e:unknown){
@@ -164,7 +175,7 @@ async function recordToggle(){
     if(archive.running){
       await Promise.all(archive.writers.map(w=>w.finish!()));
       archive.running=false;btn.textContent='開始錄製';
-      $('recState').textContent=archive.writers.map(w=>w.symbol+' '+(w.state.includes('失敗')?w.state:'已停止')+' · '+num(w.trades)+' 筆 / '+num(w.frames)+' 幀').join('　');
+      $('recState').textContent=archive.writers.map(w=>w.symbol+' '+(w.state.includes('失敗')?w.state:'已停止')+' · '+num(w.trades)+' 筆 / '+num(w.frames)+' 幀'+(w.hole??'')).join('　');
       $('archiveStart').value=$('archiveEnd').value='';
     }else{
       const symbols=markets.filter((s,i)=>$(i?'recETH':'recBTC').checked);
@@ -183,20 +194,47 @@ async function recordToggle(){
 $('recordBtn').onclick=recordToggle;
 window.addEventListener('beforeunload',e=>{if(archive.running||archive.importer){e.preventDefault();e.returnValue=true}});
 window.addEventListener('pagehide',()=>{for(const w of archive.writers)w.finish!()});
-async function showPage(index:number,resume=false,fromEnd=false,target:number|null=null){
-  const page=archive.pages[index];if(!page||archive.loading)return;
-  // A loaded day supplies DayPages. Database pages are lists of blocks.
-  const slice=page as DayPage;
-  const token=++archive.token;
+/** Starts a load and replaces any earlier one. Until it commits, the page on screen stays as it was. */
+function beginLoad(outer?:AbortSignal){
+  archive.loader?.abort();
+  const loader=archive.loader=new AbortController(),token=++archive.token,pages=archive.pages;
   archive.loading=true;stop();
+  const cancel=()=>loader.abort();
+  if(outer?.aborted)cancel();else outer?.addEventListener('abort',cancel,{once:true});
+  // Most pages are ready before this shows.
+  const notice=setTimeout(()=>{$('archiveLoad').hidden=false},200);
+  const job={
+    signal:loader.signal,
+    // connect() moves the token and other sources replace the pages. Either makes this load stale.
+    cancelled(){
+      if(token!==archive.token||pages!==archive.pages)loader.abort();
+      return loader.signal.aborted;
+    },
+    check(){if(job.cancelled())throw loader.signal.reason},
+    end(){
+      clearTimeout(notice);outer?.removeEventListener('abort',cancel);
+      if(archive.loader!==loader)return;
+      archive.loader=null;archive.loading=false;$('archiveLoad').hidden=true;
+    }
+  };
+  return job;
+}
+$('archiveCancel').onclick=()=>{archive.loader?.abort();archiveMsg('已取消載入，保留原圖')};
+/** Resolves to true once the page is on screen. next replaces the loaded range together with its first page. */
+async function showPage(index:number,resume=false,fromEnd=false,target:number|null=null,next:ArchiveSession|null=null,job?:ReturnType<typeof beginLoad>){
+  const session=next??archive,page=session.pages[index];
+  if(!page||!next&&archive.loading)return false;
+  // A loaded day supplies DayPages. Database pages are lists of blocks.
+  const slice=page as DayPage,day=session.day;
+  job??=beginLoad();
   try{
-    const day=archive.day;
     const l2=day?.depth?.incremental?day.depth.segment(slice.start,slice.end):null;
-    const chunks:HistoryChunk[]=day?[{start:slice.start,end:slice.end,trades:slice.trades(),frames:l2?.frames??(day.depth as SampledDepth|undefined)?.frames(slice.start,slice.end)??[]}]:
-      await loadBlocks(page as BlockPage,archive.from!,archive.to!);
-    if(token!==archive.token)return;
+    const chunks:HistoryChunk[]=next?.chunks??(day?[{start:slice.start,end:slice.end,trades:slice.trades(),frames:l2?.frames??(day.depth as SampledDepth|undefined)?.frames(slice.start,slice.end)??[]}]:
+      await loadBlocks(page as BlockPage,session.from!,session.to!,job.signal));
+    job.check();
     if(!chunks.length)throw Error('區間內沒有資料');
-    const book=new HistoryBook(chunks);
+    const book=await HistoryBook.build(chunks,job.check,target??(fromEnd?Infinity:-Infinity));
+    job.check();
     if(day){
       if(l2)book.l2=l2;
       let prior:(Trade|Tick)[]=[];
@@ -206,10 +244,19 @@ async function showPage(index:number,resume=false,fromEnd=false,target:number|nu
       book.reactionTrades=prior.concat(book._trades);
     }
     book.fullDay=!!day;book.previousVolume=page.previousVolume;book.previousCvd=page.previousCvd;
-    book.seek(target??(fromEnd?book.end:book.start));
+    book.seek(book.time);
+    // Nothing below waits, so symbol, pages and book always change together.
+    if(next){
+      if(archived)saveDesk();
+      const {symbol,pages,from,to}=next;
+      Object.assign(archive,{symbol,pages,from,to,day});
+      if(!day){
+        archiveMsg('已分成 '+pages.length+' 個回放段，累積成交量與 CVD 跨段延續。');
+        archiveVisible(false);
+      }
+    }
     archive.index=index;
-    if(!archived||archive.switching){
-      archive.switching=false;
+    if(!archived||next){
       $('savedSource').textContent=archive.symbol+(day?' · 整日回放':' · 本機回放');
       $('source').value='saved';connect(book);
     }else{
@@ -222,36 +269,37 @@ async function showPage(index:number,resume=false,fromEnd=false,target:number|nu
     if(resume){
       playing=true;lastTime=performance.now();$('play').textContent='Ⅱ 暫停';anim=requestAnimationFrame(animate);
     }
-  }catch(e){archiveMsg((e as Error).message,true);archiveVisible(true)}
-  finally{archive.loading=false}
+    return true;
+  }catch(e){
+    if(!job.cancelled()){archiveMsg((e as Error).message,true);archiveVisible(true)}
+    return false;
+  }finally{job.end()}
 }
 $('loadArchive').onclick=async()=>{
-  if(archive.loading)return;
   const symbol=$('archiveSymbol').value;
   const from=Date.parse($('archiveStart').value+'Z'),to=Date.parse($('archiveEnd').value+'Z');
   if(!(to>from))return archiveMsg('請選擇有效的 UTC 起訖範圍',true);
-  const btn=$('loadArchive');btn.disabled=true;
+  const job=beginLoad();
+  archiveMsg('正在載入 '+symbol+'…');
   try{
     const blocks=(await listBlocks(symbol,from,to)).filter(b=>b.end>=from&&b.start<to);
+    job.check();
     if(!blocks.length)throw Error('指定範圍沒有已儲存資料');
     const pages=pageBlocks(blocks);
-    const check=await loadBlocks(pages[0],from,to);
-    if(!check.length)throw Error('指定範圍沒有已儲存資料');
+    const chunks=await loadBlocks(pages[0],from,to,job.signal);
+    job.check();
+    if(!chunks.length)throw Error('指定範圍沒有已儲存資料');
     // Prefix totals exclude any trades preceding the requested lower boundary.
     let volume=0,delta=0;
     for(const [i,page] of pages.entries()){
       page.previousVolume=volume;page.previousCvd=delta;
       if(i===0){
-        for(const chunk of check)for(const t of chunk.trades){volume+=t.qty;delta+=sideDelta(t)}
+        for(const chunk of chunks)for(const t of chunk.trades){volume+=t.qty;delta+=sideDelta(t)}
       }else for(const info of page){volume+=info.volume;delta+=info.delta}
     }
-    if(archived)saveDesk();
-    Object.assign(archive,{symbol,pages,from,to,switching:true,day:null});
-    archiveMsg('已分成 '+pages.length+' 個回放段，累積成交量與 CVD 跨段延續。');
-    archiveVisible(false);
-    await showPage(0,false,true);
-  }catch(e){archiveMsg((e as Error).message,true)}
-  finally{btn.disabled=false}
+    await showPage(0,false,true,null,{symbol,pages,from,to,day:null,chunks},job);
+  }catch(e){if(!job.cancelled())archiveMsg((e as Error).message,true)}
+  finally{job.end()}
 };
 $('prevPage').onclick=()=>showPage(archive.index-1,false,true);
 $('nextPage').onclick=()=>showPage(archive.index+1,false,true);

@@ -7,7 +7,21 @@ const bucket=(ms:number)=>Math.floor(ms/BLOCK)*BLOCK;
 interface BlockInfo {
   symbol:string;base:number;start:number;end:number;count:number;depth:number;first?:number;last?:number;
   gaps:number;volume:number;delta:number;
+  /** Written since gap times are kept. Absent in blocks stored earlier. */
+  span?:{trades?:[first:number,last:number];frames?:[first:number,last:number];holes:TradeHole[];blind:DepthHole[]};
 }
+/** Missing trade IDs between two stored trades, with the times of those trades. */
+interface TradeHole {from:number;to:number;count:number}
+/** No depth snapshot for more than 2.5 s. The book in between is unknown, not unchanged. */
+interface DepthHole {from:number;to:number}
+interface GapReport {
+  trades:TradeHole[];depth:DepthHole[];missing:number;
+  /** False when some block predates gap times, so its bounds are only known to 15 s. */
+  exact:boolean;
+  /** Nothing is missing between the first and last row. Says nothing about time outside them. */
+  continuous:boolean;
+}
+const DEPTH_STALE=2500;
 interface BlockData {tape:Float64Array;frames:BookFrame[]}
 type BlockPage=BlockInfo[]&{previousVolume?:number;previousCvd?:number};
 let storageReady:Promise<IDBDatabase>|null|undefined;
@@ -78,19 +92,26 @@ async function storeRows(symbol:string,trades:StoredTrade[],frames:BookFrame[]=[
       const sorted=[...byId.values()].sort((a,b)=>a.ms-b.ms||a.id-b.id);
       const tape=new Float64Array(sorted.length*4);
       let gaps=0,volume=0,delta=0;
+      const holes:TradeHole[]=[],blind:DepthHole[]=[];
       sorted.forEach((t,i)=>{
         tape[i*4]=t.ms;tape[i*4+1]=t.id;tape[i*4+2]=t.exact;tape[i*4+3]=t.side==='B'?t.qty:-t.qty;
         volume+=t.qty;delta+=t.side==='B'?t.qty:-t.qty;
-        if(i&&t.id>sorted[i-1].id+1)gaps+=t.id-sorted[i-1].id-1;
+        if(i&&t.id>sorted[i-1].id+1){
+          const count=t.id-sorted[i-1].id-1;
+          gaps+=count;holes.push({from:sorted[i-1].ms,to:t.ms,count});
+        }
       });
       const snapshots=new Map<number,BookFrame>();
       for(const f of [...(prior?.frames||[]),...rows.frames])snapshots.set(f.ms,f);
       const frames=[...snapshots.values()].sort((a,b)=>a.ms-b.ms);
+      frames.forEach((f,i)=>{if(i&&f.ms-frames[i-1].ms>DEPTH_STALE)blind.push({from:frames[i-1].ms,to:f.ms})});
+      const range=(list:{ms:number}[]):[number,number]|undefined=>list.length?[list[0].ms,list.at(-1)!.ms]:undefined;
+      const span={trades:range(sorted),frames:range(frames),holes,blind};
       const start=Math.min(sorted[0]?.ms??Infinity,frames[0]?.ms??Infinity);
       const end=Math.max(sorted.at(-1)?.ms??0,frames.at(-1)?.ms??0);
       data.put({tape,frames},key);
       info.put({symbol,base,start,end,count:sorted.length,depth:frames.length,
-        first:sorted[0]?.id,last:sorted.at(-1)?.id,gaps,volume,delta},key);
+        first:sorted[0]?.id,last:sorted.at(-1)?.id,gaps,volume,delta,span},key);
     };
   }
   await commit(tx);return added;
@@ -105,6 +126,43 @@ function summarizeBlocks(blocks:BlockInfo[]){
   }
   return {total,frames,missing};
 }
+// Pass every block of one symbol. Grouping by day first would hide a gap that crosses midnight.
+function blockGaps(blocks:BlockInfo[]):GapReport{
+  const trades:TradeHole[]=[],depth:DepthHole[]=[];
+  let last:{id:number;ms:number}|undefined,seen:number|undefined,exact=true;
+  for(const b of [...blocks].sort((a,b)=>a.base-b.base)){
+    if(blocks[0].symbol!==b.symbol)throw Error('缺口需按商品分開核對');
+    const {span}=b;
+    if(!span)exact=false;
+    if(b.count){
+      const [from,to]=span?.trades??[b.base+BLOCK,b.base];
+      if(last&&b.first!>last.id+1)trades.push({from:last.ms,to:from,count:b.first!-last.id-1});
+      if(span)trades.push(...span.holes);
+      else if(b.gaps)trades.push({from:b.base,to:b.base+BLOCK,count:b.gaps});
+      if(!last||b.last!>last.id)last={id:b.last!,ms:to};
+    }
+    if(b.depth){
+      const [from,to]=span?.frames??[b.start,b.end];
+      if(seen!=null&&from-seen>DEPTH_STALE)depth.push({from:seen,to:from});
+      if(span)depth.push(...span.blind);
+      seen=to;
+    }
+  }
+  return {trades,depth,missing:trades.reduce((n,h)=>n+h.count,0),exact,
+    continuous:exact&&last!=null&&seen!=null&&!trades.length&&!depth.length};
+}
+function describeGaps(report:GapReport){
+  const longest=(list:DepthHole[])=>{
+    const {from,to}=list.reduce((a,b)=>b.to-b.from>a.to-a.from?b:a);
+    return '最長 '+fullUtc(from)+' – '+fullUtc(to)+' UTC';
+  };
+  const parts=[];
+  if(report.trades.length)parts.push('成交缺號 '+report.trades.length+' 段共 '+report.missing+' 筆，'+longest(report.trades)+'，可匯入日檔補回');
+  if(report.depth.length)parts.push('深度中斷 '+report.depth.length+' 段，'+longest(report.depth)+'，不可恢復');
+  if(!report.exact)parts.push('含舊版區塊，缺口時間僅準至 15 秒');
+  else if(!parts.length)parts.push(report.continuous?'首末資料之間未見缺口':'深度或成交未錄製，無法判定完整');
+  return parts.join(' · ')+' · 首末資料以外未驗證';
+}
 function pageBlocks(blocks:BlockInfo[]){
   const groups:BlockPage[]=[];let page:BlockPage=[],n=0,f=0;
   for(const b of blocks){
@@ -116,17 +174,23 @@ function pageBlocks(blocks:BlockInfo[]){
   if(page.length)groups.push(page);
   return groups;
 }
-async function loadBlocks(blocks:BlockInfo[],from:number,to:number){
-  const db=await openStore(),data=db.transaction('data').objectStore('data');
+async function loadBlocks(blocks:BlockInfo[],from:number,to:number,signal?:AbortSignal){
+  const db=await openStore();
+  signal?.throwIfAborted();
+  const tx=db.transaction('data'),data=tx.objectStore('data');
+  // Drops the reads still queued. A finished transaction refuses to abort.
+  const cancel=()=>{try{tx.abort()}catch{}};
+  signal?.addEventListener('abort',cancel,{once:true});
   const chunks=await Promise.all(blocks.map(async b=>{
     const stored=await query<BlockData|undefined>(data.get([b.symbol,b.base]));
+    signal?.throwIfAborted();
     if(!stored)return null;
     const within=(x:{ms:number})=>x.ms>=from&&x.ms<to;
     const trades=unpack(stored.tape).filter(within),frames=stored.frames.filter(within);
     if(!trades.length&&!frames.length)return null;
     return {trades,frames,start:Math.min(trades[0]?.ms??Infinity,frames[0]?.ms??Infinity),
       end:Math.max(trades.at(-1)?.ms??0,frames.at(-1)?.ms??0)};
-  }));
+  })).finally(()=>signal?.removeEventListener('abort',cancel));
   return chunks.filter(chunk=>chunk!==null);
 }
 async function deleteDay(symbol:string,ms:number){
@@ -135,6 +199,8 @@ async function deleteDay(symbol:string,ms:number){
   for(const key of ['data','info'] as const)tx.objectStore(key).delete(range);
   await commit(tx);
 }
+const recentSeen=new Map<string,{id:number;ms:number}>();
+/** The endpoint returns at most 1,000 trades. gap is what this page's previous call can no longer reach. */
 async function recentTrades(symbol:string,signal?:AbortSignal){
   if(!markets.includes(symbol))throw Error('未知商品');
   const response=await fetch('https://fapi.binance.com/fapi/v1/trades?symbol='+symbol+'&limit=1000',
@@ -144,7 +210,10 @@ async function recentTrades(symbol:string,signal?:AbortSignal){
   const trades=rows.map(t=>tradeRow(t.time,t.id,t.price,t.qty,t.isBuyerMaker));
   signal?.throwIfAborted();
   const added=await storeRows(symbol,trades);
-  return {added,first:trades[0]?.ms,last:trades.at(-1)?.ms};
+  const seen=recentSeen.get(symbol),first=trades[0],last=trades.at(-1);
+  const gap:TradeHole|null=seen&&first&&first.id>seen.id+1?{from:seen.ms,to:first.ms,count:first.id-seen.id-1}:null;
+  if(last&&!(seen&&seen.id>=last.id))recentSeen.set(symbol,{id:last.id,ms:last.ms});
+  return {added,first:first?.ms,last:last?.ms,gap};
 }
 // A Binance daily trades ZIP has one regular deflated CSV. No paths are extracted.
 async function dailyStream(file:File,expected:string){

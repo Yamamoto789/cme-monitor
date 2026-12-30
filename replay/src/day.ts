@@ -134,9 +134,9 @@ async function loadDay(file:File|null=null,depthOnly:boolean|'l2'=false){
       tape.basePages=tape.pages=dayPages(tape);index=tape.pages.length-1;
     }
     signal.throwIfAborted();
-    online.controller=null;
-    Object.assign(archive,{symbol,day:tape,pages:tape.pages,from:dayMs,to:dayMs+DAY,switching:true});
-    await showPage(index,false,true,target);
+    onlineNote('正在建立回放索引…');
+    const next={symbol,day:tape,pages:tape.pages,from:dayMs,to:dayMs+DAY};
+    if(!await showPage(index,false,true,target,next,beginLoad(signal)))return onlineNote('未載入，保留原圖');
     onlineNote(dayReport());
     if(depthOnly)$('modes').querySelector<HTMLElement>('[data-mode="heat"]')!.click();
     else if(mode!=='footprint')$('modes').querySelector<HTMLElement>('[data-mode="footprint"]')!.click();

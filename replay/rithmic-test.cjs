@@ -52,7 +52,12 @@ const {chromium}=require('playwright'), assert=require('node:assert/strict');
         await p.waitForFunction(()=>rit.rows.some(row=>row[0]===22000&&row[2]===500));
         await p.waitForFunction(()=>$('ritPlay').disabled&&rit.rows.some(row=>row[0]===22000&&row[2]===20));
         assert.equal(await p.evaluate(()=>r.trades.length),3);
-        console.log('PASS offline restart, step, 0.25x, 500 to 20 lots');
+        await p.fill('#ritSeek','0.1');await p.click('#ritJump');
+        await p.waitForFunction(()=>$('ritStatus').textContent.includes('已定位')&&rit.rows.some(row=>row[0]===22000&&row[2]===500));
+        assert.equal(await p.evaluate(()=>r.trades.length),3);
+        await p.click('#ritPlay');
+        await p.waitForFunction(()=>$('ritPlay').disabled&&rit.rows.some(row=>row[0]===22000&&row[2]===20));
+        console.log('PASS offline seek, resume, restart, step, 0.25x, 500 to 20 lots');
       }
     }
     assert.equal(es.symbol,'ESH7');assert.equal(es.draw,true);

@@ -75,6 +75,7 @@ interface DeskElements {
   importDaily:HTMLButtonElement;
   cancelImport:HTMLButtonElement;
   fillState:HTMLElement;
+  archiveGaps:HTMLDivElement;
   daysBox:HTMLDivElement;
   archiveDays:HTMLTableElement;
   archiveSymbol:HTMLSelectElement;
@@ -82,6 +83,8 @@ interface DeskElements {
   archiveEnd:HTMLInputElement;
   loadArchive:HTMLButtonElement;
   archiveNote:HTMLDivElement;
+  archiveLoad:HTMLDivElement;
+  archiveCancel:HTMLButtonElement;
   cards:HTMLElement;
   offline:HTMLElement;
   play:HTMLButtonElement;

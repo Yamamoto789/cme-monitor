@@ -655,7 +655,7 @@ const recognition=(()=>{
       }));
       if(!recent.length)$('foundEvents').textContent=isSequence?
         '目前沒有已確認的型態。只計開啟本頁後有完整十檔資料的觸價，15m 收盤後才標記。':['level','both'].includes($('jointMode').value)?
-        '目前沒有符合條件的訊號。只分析開啟本頁後的觸價，下一根 15m K 線收盤後確認。':$('jointMode').value==='dom'?(domFlow.results.size?'目前範圍沒有 DOM 聯合 · 僅計本頁觀測':'需連續觀測收盤前 60 秒，等待 15m 收盤 · 僅計本頁觀測'):'目前範圍沒有符合條件的事件';
+        '目前沒有符合條件的訊號。只分析開啟本頁後的觸價，下一根 15m K 線收盤後確認。':$('jointMode').value==='stableDom'?'需原始判定與 15 組取樣全部通過。缺少資料或判定翻轉的訊號會被排除。':$('jointMode').value==='dom'?(domFlow.results.size?'目前範圍沒有 DOM 聯合 · 僅計本頁觀測':'需連續觀測收盤前 60 秒，等待 15m 收盤 · 僅計本頁觀測'):'目前範圍沒有符合條件的事件';
     }
   }
   function selectEvent(e:ScanEvent,g:PlotView){

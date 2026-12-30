@@ -465,19 +465,21 @@ button.depthKey:hover,button.depthKey:focus-visible{color:#eaf5ff}
 <span>只在分頁記憶體回放 · 不寫入行情庫</span></div></section>
 <section id="archivePanel" hidden>
 <div class="head spread"><h2>本機行情庫　<small>Binance USDⓈ-M 永續 · UTC</small></h2><small id="diskState"></small><button id="refreshArchive">重新整理</button></div>
-<div hidden><b>macOS 背景</b><input type="file" id="agentFile" accept=".cmerec" hidden multiple>
-<button id="importAgent">匯入背景錄製</button><small>先執行「匯出背景錄製.command」取得最近一小時的 .cmerec。背景服務由專案內的開始、停止指令控制。</small></div>
+<div class="tools"><b>永續錄製檔</b><input type="file" id="agentFile" accept=".cmerec" hidden multiple>
+<button id="importAgent">匯入背景錄製</button><small>只接受永續格式 CME-Monitor/UM/1。專案的背景錄製器目前只錄現貨，匯出的 CME-Monitor/1 檔不能在此回放。</small></div>
 <div class="tools"><b>分頁錄製</b><label><input type="checkbox" id="recBTC" checked> BTCUSDT</label><label><input type="checkbox" id="recETH"> ETHUSDT</label>
 <button id="recordBtn">開始錄製</button><small id="recState">保持頁面開啟 · 不影響背景服務</small></div>
 <div class="tools"><b>回補</b><select aria-label="回補商品" id="fillSymbol"><option>BTCUSDT</option><option>ETHUSDT</option></select>
 <button id="sampleDay">跨日範例</button><button id="fillRecent">最近 1,000 筆</button><input id="zipInput" hidden type="file" accept=".zip,.csv" multiple>
 <button id="importDaily">匯入逐筆 ZIP / CSV</button><button id="cancelImport" hidden>取消匯入</button>
 <small id="fillState">原始 trades 日檔 · 重複成交 ID 自動去重</small></div>
+<div id="archiveGaps" role="status" style="white-space:pre-line"></div>
 <div class="scroll" id="daysBox"><table id="archiveDays"></table></div>
 <div class="tools"><b>回放</b><select aria-label="回放商品" id="archiveSymbol"><option>BTCUSDT</option><option>ETHUSDT</option></select>
 <label>起 <input id="archiveStart" type="datetime-local" step="1"></label><label>迄 <input id="archiveEnd" type="datetime-local" step="1"></label>
 <button id="loadArchive">載入區間</button></div>
 <div class="hint" id="archiveNote" role="status">點選商品日期填入範圍，可跨日。起點包含、終點不含。成交回補不含深度。交易所日期檔下載工具見說明。</div></section>
+<div id="archiveLoad" class="tools" role="status" hidden>正在載入歷史並建立索引，原圖保留至完成<button id="archiveCancel">取消載入</button></div>
 <section class="cards" id="cards"></section>
 <nav id="offline"><button id="play">▶ 播放</button><button id="back">−1 分</button><button id="next">+1 分</button>
 <select id="speed" aria-label="回放速度"><option>1×</option><option>5×</option><option selected>20×</option><option>60×</option><option>120×</option><option>3600×</option><option>86400×</option></select>
@@ -596,7 +598,7 @@ Binance 公開深度按價位彙總，沒有委託 ID，無法證明隱藏量、
 <div id="levelStats"></div>
 <details id="levelHistory"><summary>歷史反應 <small id="levelSample"></small></summary><div id="historyRows"></div></details>
 <div class="scanHead" id="eventHeading"><span>事件</span><small id="eventPeriod"></small>
-<select id="jointMode" aria-label="15m 聯合訊號顯示"><option value="all">聯合＋一般</option><optgroup label="訂單流型態 · 15m"><option value="sequence">三種型態</option><option value="absorption">只看疑似吸收</option><option value="breakout">只看突破回測</option><option value="false_break">只看假突破</option><option value="sequence_joint">型態＋聯合確認</option></optgroup><option value="only">只看聯合</option><option value="dom">只看 DOM 聯合</option><option value="level">只看價位反應</option><option value="both">價位反應＋DOM</option><option value="off">只看一般</option></select>
+<select id="jointMode" aria-label="15m 聯合訊號顯示"><option value="all">聯合＋一般</option><optgroup label="訂單流型態 · 15m"><option value="sequence">三種型態</option><option value="absorption">只看疑似吸收</option><option value="breakout">只看突破回測</option><option value="false_break">只看假突破</option><option value="sequence_joint">型態＋聯合確認</option></optgroup><option value="only">只看聯合</option><option value="dom">只看 DOM 聯合</option><option value="stableDom">DOM 聯合 · 15 組取樣皆通過</option><option value="level">只看價位反應</option><option value="both">價位反應＋DOM</option><option value="off">只看一般</option></select>
 <button id="auditButton" popovertarget="auditMenu">驗證<span class="chevron"></span></button></div>
 <div id="sequenceTabs" aria-label="訂單流型態"><button data-kind="absorption">疑似吸收</button><button data-kind="breakout">突破回測</button><button data-kind="false_break">假突破</button></div>
 <div id="foundEvents" aria-live="off"></div>

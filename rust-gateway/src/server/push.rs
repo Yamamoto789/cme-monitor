@@ -12,41 +12,65 @@ pub(super) struct Stats {
     pub atas_acks: u64,
     pub received: u64,
     samples: VecDeque<u64>,
+    waits: VecDeque<u64>,
+    arrivals: VecDeque<Instant>,
+    cpu: Option<f64>,
+    peak_rss: u64,
     pub rss: Option<u64>,
 }
 impl Stats {
     pub fn observe(&mut self, start: Instant) {
+        self.timed(start, start);
+    }
+    pub fn timed(&mut self, received: Instant, start: Instant) {
         self.received += 1;
         self.rev += 1;
         if self.samples.len() >= 2048 {
             self.samples.pop_front();
+            self.waits.pop_front();
+            self.arrivals.pop_front();
         }
-        self.samples.push_back(start.elapsed().as_micros() as u64)
+        self.arrivals.push_back(received);
+        self.waits
+            .push_back(start.duration_since(received).as_micros() as u64);
+        self.samples.push_back(start.elapsed().as_micros() as u64);
     }
-    fn p99(&self) -> Option<u64> {
-        let mut times: Vec<_> = self.samples.iter().copied().collect();
-        let n = (times.len() * 99).div_ceil(100).checked_sub(1)?;
-        Some(*times.select_nth_unstable(n).1)
+    pub fn reset_window(&mut self) {
+        self.samples.clear();
+        self.waits.clear();
+        self.arrivals.clear();
     }
+}
+fn quantiles(mut times: Vec<u64>) -> Option<[u64; 3]> {
+    if times.is_empty() {
+        return None;
+    }
+    times.sort_unstable();
+    Some([50, 95, 99].map(|p| times[(times.len() * p).div_ceil(100) - 1]))
 }
 pub(super) async fn memory(a: Shared) {
     loop {
         let pid = std::process::id();
         let rss = tokio::task::spawn_blocking(move || {
             let out = Command::new("/bin/ps")
-                .args(["-o", "rss=", "-p", &pid.to_string()])
+                .args(["-o", "rss=,pcpu=", "-p", &pid.to_string()])
                 .output()
                 .ok()?;
-            std::str::from_utf8(&out.stdout)
-                .ok()?
-                .trim()
-                .parse::<u64>()
-                .ok()
+            let mut fields = std::str::from_utf8(&out.stdout).ok()?.split_whitespace();
+            Some((
+                fields.next()?.parse::<u64>().ok()?,
+                fields.next().and_then(|x| x.parse::<f64>().ok()),
+            ))
         })
         .await
         .ok()
         .flatten();
-        a.session.lock().unwrap().stats.rss = rss;
+        {
+            let mut s = a.session.lock().unwrap();
+            s.stats.rss = rss.map(|x| x.0);
+            s.stats.cpu = rss.and_then(|x| x.1);
+            s.stats.peak_rss = s.stats.peak_rss.max(s.stats.rss.unwrap_or(0));
+        }
         time::sleep(Duration::from_secs(3)).await;
     }
 }
@@ -59,6 +83,7 @@ pub(super) struct Player {
     at: f64,
     clock: Instant,
     position: u64,
+    seeking: bool,
 }
 impl Player {
     pub fn new(mut reader: tape::Reader) -> Result<Self> {
@@ -71,6 +96,7 @@ impl Player {
             rate: 1.,
             clock: Instant::now(),
             position: 0,
+            seeking: false,
         })
     }
     fn advance(&mut self, s: &mut Session, step: bool) -> Result<()> {
@@ -174,11 +200,68 @@ pub(super) async fn control(
     if !a.allowed(&h, true, true) {
         return StatusCode::FORBIDDEN;
     }
+    if let Some(ms) = op.strip_prefix("seek-") {
+        let Ok(ms) = ms.parse::<u64>() else {
+            return StatusCode::BAD_REQUEST;
+        };
+        let offset = ms as f64 / 1000.;
+        let job = {
+            let mut s = a.session.lock().unwrap();
+            let Some(p) = s.player.as_mut() else {
+                return StatusCode::CONFLICT;
+            };
+            if p.seeking {
+                return StatusCode::CONFLICT;
+            }
+            if offset > p.reader.duration() {
+                return StatusCode::BAD_REQUEST;
+            }
+            p.playing = false;
+            p.seeking = true;
+            let jump = p.reader.jump(offset);
+            s.status = "正在定位回放";
+            s.stats.rev += 1;
+            jump
+        };
+        tokio::spawn(async move {
+            let found = tokio::task::spawn_blocking(move || {
+                let mut found = job()?;
+                let pos = found.reader.index;
+                let next = found.reader.next()?;
+                Ok::<_, &'static str>((found, pos, next))
+            })
+            .await;
+            let mut s = a.session.lock().unwrap();
+            let Some(p) = s.player.as_mut() else { return };
+            p.seeking = false;
+            match found {
+                Ok(Ok((found, pos, next))) => {
+                    p.position = pos;
+                    p.next = next;
+                    p.reader = found.reader;
+                    p.at = found.at;
+                    p.clock = Instant::now();
+                    s.clear("已定位 · 暫停");
+                    s.feed = found.feed;
+                }
+                _ => s.status = "定位失敗，保留原位置",
+            }
+            s.stats.rev += 1;
+        });
+        return StatusCode::ACCEPTED;
+    }
     let mut s = a.session.lock().unwrap();
     let Some(mut p) = s.player.take() else {
         return StatusCode::CONFLICT;
     };
+    if p.seeking {
+        s.player = Some(p);
+        return StatusCode::CONFLICT;
+    }
     let result = p.command(&mut s, &op);
+    if result.is_ok() {
+        s.status = "離線回放";
+    }
     s.player = Some(p);
     if result.is_ok() {
         StatusCode::OK
@@ -219,6 +302,8 @@ struct Client {
     seq: u64,
     epoch: u64,
     cursor: u64,
+    heat: Option<u64>,
+    ack_us: Option<u64>,
     rev: u64,
     received: u64,
     rows: BTreeMap<i64, Value>,
@@ -282,9 +367,22 @@ impl Client {
             .0
             .get(symbol)
             .map(|m| m.deferred_view(if self.epoch == epoch { self.cursor } else { 0 }));
+        let mut heat = None;
+        if let Some(m) = s.feed.0.get(symbol) {
+            if m.status == crate::feed::SETTLING {
+                self.heat = None;
+            } else {
+                if self.epoch == epoch {
+                    heat = self.heat.map(|cursor| m.book.peaks_since(cursor));
+                }
+                self.heat = Some(m.book.heat_cursor());
+            }
+        } else {
+            self.heat = None;
+        }
         let pending = s.feed.0.get(symbol).map_or(0, |m| m.pending());
         let player = s.player.as_ref().map(
-            |p| json!({"at":p.position,"total":p.reader.total,"playing":p.playing,"rate":p.rate}),
+            |p| json!({"at":p.position,"total":p.reader.total,"playing":p.playing,"rate":p.rate,"seeking":p.seeking,"duration":p.reader.duration(),"note":p.reader.note()}),
         );
         let rec = s.feed.1.as_ref();
         let recording = rec.map_or("off", |r| {
@@ -296,14 +394,37 @@ impl Client {
                 "on"
             }
         });
-        let stats = json!({"p99":s.stats.p99(),"rss":s.stats.rss,"received":s.stats.received,
-   "batch":s.stats.received-self.received,"pending":pending,"writeBytes":rec.map_or(0,|r|r.pending()),"record":recording});
+        let samples = s.stats.samples.iter().copied().collect();
+        let waits = s.stats.waits.iter().copied().collect();
+        let batch = if self.seq > 0 && self.epoch == epoch {
+            s.stats.received - self.received
+        } else {
+            0
+        };
+        let oldest = s
+            .stats
+            .arrivals
+            .get(s.stats.arrivals.len().saturating_sub(batch as usize))
+            .map(|t| t.elapsed().as_micros() as u64);
+        let mut stats = json!({"cpu":s.stats.cpu,"peakRss":s.stats.peak_rss,
+        "receivedAt":oldest.map(|age|now()*1000.-age as f64/1000.),
+        "ackUs":self.ack_us.take().filter(|_| self.epoch==epoch),"oldestUs":oldest,"lowerBound":batch>s.stats.arrivals.len() as u64,"rss":s.stats.rss,"received":s.stats.received,
+   "batch":batch,"pending":pending,"writeBytes":rec.map_or(0,|r|r.pending()),"record":recording});
         self.received = s.stats.received;
         self.rev = s.stats.rev;
         s.last = Instant::now();
-        let props = json!({"connection":s.status,"epoch":epoch,"system":a.args.system(),"engine":"Rust",
-    "stopped":s.error,"limit":a.args.levels,"stats":stats,"player":player});
+        let mut props = json!({"connection":s.status,"epoch":epoch,"system":a.args.system(),"engine":"Rust",
+    "stopped":s.error,"limit":a.args.levels,"player":player});
         drop(s);
+        let engine = quantiles(samples);
+        stats["p99"] = json!(engine.map(|q| q[2]));
+        stats["engineUs"] = json!(engine);
+        stats["waitUs"] = json!(quantiles(waits));
+        props["stats"] = stats;
+        if let Some((lost, peaks)) = heat {
+            props["heatLost"] = json!(lost);
+            props["peaks"] = json!(peaks);
+        }
         let mut d = view
             .map(|encode| encode())
             .unwrap_or_else(|| json!({"symbol":symbol}));
@@ -358,6 +479,7 @@ async fn client(a: Shared, root: String, mut socket: WebSocket) {
         if ack != Some(state.seq.to_string()) {
             break;
         }
+        state.ack_us = Some(last.elapsed().as_micros() as u64);
         if a.args.mode == Mode::Atas {
             a.session.lock().unwrap().stats.atas_acks += 1;
         }
@@ -401,12 +523,55 @@ mod tests {
         let bytes = client.encode(view.clone(), 3);
         assert_eq!(meta(&bytes).0["rows"], view["rows"]);
     }
+    #[tokio::test]
+    async fn burst_peaks_reach_wire_even_when_price_diff_is_empty() {
+        let args = Args::parse_from(["test", "ui-test", "--contract", "H7"]);
+        let (_listener, a) = create(args, String::new()).await.unwrap();
+        let mut tested = 0;
+        for width in [1, 8, 33, 100, 250] {
+            for phase in [0, 20, 40, 60, 80] {
+                for cadence in [33, 500] {
+                    let mut client = Client::default();
+                    let change = |kind, ms, q| {
+                        let mut s = a.session.lock().unwrap();
+                        if kind == 3 {
+                            s.clear("initial");
+                            s.feed.open("H7", 0);
+                        }
+                        let m = s.feed.0.get_mut("ESH7").unwrap();
+                        m.book
+                            .mbp(kind, Some(vec![(400, 'B', q)]), ms as f64 / 1000.);
+                        s.stats.rev += 1;
+                    };
+                    change(3, 0, 4);
+                    client.packet(&a, "ESH7", true).unwrap();
+                    change(7, phase, 99);
+                    let split = phase / cadence != (phase + width) / cadence;
+                    let high = if split {
+                        client.packet(&a, "ESH7", true)
+                    } else {
+                        None
+                    };
+                    change(7, phase + width, 4);
+                    let low = client.packet(&a, "ESH7", true).unwrap();
+                    let (message, _) = meta(high.as_deref().unwrap_or(&low));
+                    assert_eq!(message["peaks"], json!([[400, "B", 99]]));
+                    assert_eq!(message["heatLost"], false);
+                    if !split {
+                        assert_eq!(message["rows"], json!([]));
+                    }
+                    assert_eq!(client.rows[&400][2], 4);
+                    tested += 1;
+                }
+            }
+        }
+        assert_eq!(tested, 50);
+    }
     #[test]
     fn bounded_p99() {
         let mut stats = Stats::default();
-        assert_eq!(stats.p99(), None);
-        stats.samples.extend(1..=100);
-        assert_eq!(stats.p99(), Some(99));
+        assert_eq!(quantiles(vec![]), None);
+        assert_eq!(quantiles((1..=100).rev().collect()), Some([50, 95, 99]));
         for _ in 0..2100 {
             stats.observe(Instant::now())
         }

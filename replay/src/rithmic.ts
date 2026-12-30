@@ -1,6 +1,7 @@
 interface DeskElements {
   ritShow:HTMLInputElement;ritLevels:HTMLDivElement & {_rows?:string|null};ritQueue:HTMLDivElement;
   ritStatus:HTMLElement;ritInfo:HTMLSpanElement;ritEvents:HTMLDivElement;ritSignals:HTMLDivElement;
+  ritSeek:HTMLInputElement;ritJump:HTMLButtonElement;ritWarning:HTMLElement;
   ritPerf:HTMLDivElement;ritPlayer:HTMLDivElement;ritProgress:HTMLElement;ritPlay:HTMLButtonElement;ritSpeed:HTMLSelectElement;ritCharts:HTMLElement;
   ritCount:HTMLDivElement;ritStop:HTMLButtonElement;
   // Present only in ATAS X mode.
@@ -19,9 +20,14 @@ interface RitMboEvent {
 }
 /** active counts prints with an aggressor order ID, annotated counts prints ATAS classified, ordinary ones included. Newest event first, 64 at most. */
 interface RitMbo {active:number;prints:number;annotated?:number|null;flagged?:[number,number,number];provider?:number;events:RitMboEvent[];audit?:AtasAuditFrame}
-interface RitMetrics {pending:number;received:number;batch:number;rss:number|null;p99:number|null;writeBytes:number;record:'off'|'on'|'error'|'capped'}
-interface RitPlayer {at:number;total:number;playing:boolean;rate:number}
+type RitPeak=[number,Side,number];
+interface RitMetrics {
+  receivedAt?:number|null;cpu?:number|null;peakRss?:number;waitUs?:number[]|null;engineUs?:number[]|null;
+  oldestUs?:number|null;lowerBound?:boolean;ackUs?:number|null;
+  pending:number;received:number;batch:number;rss:number|null;p99:number|null;writeBytes:number;record:'off'|'on'|'error'|'capped'}
+interface RitPlayer {seeking?:boolean;duration?:number;note?:string|null;at:number;total:number;playing:boolean;rate:number}
 interface RitSession {
+  evicted?:[number,number,number];totals?:[number,number,number,number,number,number,number,number];peaks?:RitPeak[];heatLost?:boolean;
   stats?:RitMetrics;player?:RitPlayer|null;sent?:number;seq?:number;
   symbol:string;epoch:number;connection:string;system:string;engine:string;stopped:boolean;limit:number;status?:string
 }
@@ -33,7 +39,7 @@ type RitDepth=Extract<RithmicFeed,{rows:RitRow[]}>;
 interface RitCell {el:HTMLButtonElement;side?:Side;qty?:number;count?:number|null;bar?:number}
 interface RitState {
   feed?:RitDepth;root:string;epoch:number;cursor:number;serial:number;timer?:number;selected:number|null;done:boolean;
-  rows:RitRow[];system:string;frames:{ms:number;max:number;rows:[number,Side,number][]}[];heatRows:number;
+  rows:RitRow[];system:string;frames:{ms:number;max:number;rows:RitPeak[];spikes:Map<number,RitPeak>;cut?:boolean}[];heatRows:number;
   mbo:{events:RitMboEvent[];stats:RitMbo|null;selected:number|null;key:string;rev:number}
 }
 // Reject invalid wire data before rendering or mutating the current session.
@@ -75,6 +81,14 @@ function isRitFeed(value:unknown,root:string):value is RithmicFeed {
     !/^(ES|NQ)[HMUZ]\d{1,2}$/.test(value.symbol)||!uint(value.epoch)||!uint(value.limit)||
     typeof value.connection!=='string'||typeof value.system!=='string'||typeof value.engine!=='string'||
     typeof value.stopped!=='boolean'||(value.status!==undefined&&typeof value.status!=='string'))return false;
+  if(value.evicted!==undefined&&(!Array.isArray(value.evicted)||value.evicted.length!==3||
+    !value.evicted.every(uint)||value.evicted[0]%86400000!==0))return false;
+  if(value.totals!==undefined&&(!Array.isArray(value.totals)||value.totals.length!==8||
+    !value.totals.every(uint)||value.totals[4]%86400000!==0||
+    [1,2,3].some(i=>(value.totals as number[])[i+4]>(value.totals as number[])[i])))return false;
+  if(value.heatLost!==undefined&&typeof value.heatLost!=='boolean')return false;
+  if(value.peaks!==undefined&&(!Array.isArray(value.peaks)||value.peaks.length>16384||
+    !value.peaks.every(v=>Array.isArray(v)&&v.length===3&&pos(v[0])&&side(v[1])&&pos(v[2]))))return false;
   if(value.rows===undefined)return value.ticks===undefined;
   const {rows,ticks,bbo,events,signals,cursor,seen,clocks}=value;
   if(clocks!==undefined&&(!Array.isArray(ticks)||!Array.isArray(clocks)||clocks.length!==ticks.length||
@@ -92,7 +106,21 @@ function isRitFeed(value:unknown,root:string):value is RithmicFeed {
 const ritToken=location.hash.slice(1);
 history.replaceState(null,'','/');
 let ritWorker:Worker|undefined,ritReconnects=0,ritMissed=0;
-const ritLag:number[]=[];
+const ritTimings={push:[] as number[],apply:[] as number[],frame:[] as number[],ack:[] as number[],age:[] as number[],total:[] as number[]};
+let ritPaintPending=false,ritBreak=0,ritResume=0,ritLastSeen=0,ritHeatLoss=0,ritEvicted=0,ritHeatRev=0,ritHeatCut=false;
+function ritSample(values:number[],n:number){
+  if(!Number.isFinite(n)||n<0)return;
+  values.push(n);if(values.length>256)values.shift();
+}
+function ritPercentiles(values:number[]){
+  if(!values.length)return '—';
+  const a=values.slice().sort((a,b)=>a-b);
+  return [.5,.95,.99].map(p=>a[Math.ceil(a.length*p)-1].toFixed(1)).join(' / ');
+}
+function ritUtc(ms:number){return new Date(ms).toISOString().slice(5,19).replace('T',' ')}
+function ritInterrupt(){
+  if(ritLastSeen){ritBreak=ritLastSeen;ritResume=0;ritLastSeen=0}
+}
 const ritHeaders={Authorization:'Bearer '+ritToken};
 const atasRoot=document.documentElement.dataset.atas;
 const rit:RitState={rows:[],root:atasRoot||'ES',epoch:0,cursor:0,serial:0,frames:[],heatRows:0,selected:null,done:false,system:atasRoot?'ATAS X':'Rithmic',
@@ -107,14 +135,16 @@ document.body.insertAdjacentHTML('beforeend',`<aside id="ritBook">
 <div id="ritPlayer" hidden>
 <div><strong>離線回放</strong><span id="ritProgress"></span></div>
 <button data-op="restart">回到起點</button><button id="ritPlay" data-op="play">播放</button><button data-op="step">單步</button>
-<select id="ritSpeed" aria-label="回放速度"><option value="slow">0.25×</option><option value="normal" selected>1×</option><option value="fast">4×</option></select></div>
+<select id="ritSpeed" aria-label="回放速度"><option value="slow">0.25×</option><option value="normal" selected>1×</option><option value="fast">4×</option></select>
+<div><label>起點後 <input id="ritSeek" type="number" min="0" step="0.001" value="0"> 秒</label><button id="ritJump">跳轉並暫停</button></div>
+<small id="ritWarning" role="status"></small></div>
 <div id="ritCount"></div>
 <details id="ritHealth" open><summary>效能監控 <small id="ritCharts"></small></summary><div id="ritPerf"></div></details>
 <div style="display:grid;grid-template-columns:1fr 1.2fr 1fr .75fr;text-align:right;padding:3px 6px"><span>買量</span><span>價格</span><span>賣量</span><span>筆數</span></div>
 <div id="ritLevels"></div><div id="ritQueue">選取價位查看排隊順序</div>
 <div id="ritSignals"></div><h3>逐單事件 <small>UTC · 價格 · 口數</small></h3><div id="ritEvents"></div>
-<div id="ritNote">筆數只在逐單量與價位掛量吻合時顯示。成交配對以同價、同方向的委託 ID 和數量核對。冰山、快速撤量及吸收均為行為候選。<br>只顯示本次連線最近 60,000 筆，斷線重建後分段。熱圖僅取樣本頁可見期間。未提供歷史回補。</div></aside>`);
-if(atasRoot)document.getElementById('ritNote')!.textContent='依 ATAS X 逐筆委託加總，順位完整時顯示前 8 筆。成交依被動單 ID、價位、方向及數量配對。未配對減量不代表撤單。RT 依委託來源時間判斷，成交使用本機接收時間。僅保留本段最近 60,000 筆成交，斷線後重新建簿，無歷史回補。圖上空心箭頭、虛線菱形或帶 ? 者為候選。候選停損連鎖僅依成交推測，未證實為停損委託。';
+<div id="ritNote">筆數只在逐單量與價位掛量吻合時顯示。成交配對以同價、同方向的委託 ID 和數量核對。冰山、快速撤量及吸收均為行為候選。<br>明細保留最近 60,000 筆。CVD 從本段首筆累計，缺少的時段不補零。熱圖僅取樣本頁可見期間。未提供歷史回補。</div></aside>`);
+if(atasRoot)document.getElementById('ritNote')!.textContent='依 ATAS X 逐筆委託加總，順位完整時顯示前 8 筆。成交依被動單 ID、價位、方向及數量配對。未配對減量不代表撤單。RT 依委託來源時間判斷，成交使用本機接收時間。明細保留最近 60,000 筆，CVD 從本段首筆累計，斷線後重新建簿，無歷史回補。圖上空心箭頭、虛線菱形或帶 ? 者為候選。候選停損連鎖僅依成交推測，未證實為停損委託。';
 if(atasRoot)$('ritSignals').insertAdjacentHTML('beforebegin',`<section id="ritMbo" aria-label="MBO 事件">
 <h3>MBO 事件 <small>無標註的冰山、停損為候選</small></h3>
 <div id="ritMboKinds">
@@ -153,28 +183,47 @@ $('ritPlayer').onclick=e=>{
   const op=(e.target as HTMLElement).closest('button')?.dataset.op;
   if(op)void ritControl(op);
 };
+$('ritJump').onclick=()=>{
+  const el=$('ritSeek');
+  if(!Number.isFinite(el.valueAsNumber)||!el.reportValidity())return;
+  void ritControl('seek-'+Math.round(el.valueAsNumber*1000));
+};
 $('ritSpeed').onchange=()=>void ritControl($('ritSpeed').value);
-function ritMetrics(d:RitSession){
+function ritMetrics(d:RitSession,arrival:number){
   const st=d.stats,p=d.player;
   $('ritPlayer').hidden=!p;
   if(p){
     $('ritProgress').textContent=p.at.toLocaleString()+' / '+p.total.toLocaleString()+' 步';
     $('ritPlay').dataset.op=p.playing?'pause':'play';
     $('ritPlay').textContent=p.playing?'暫停':'播放';
-    $('ritPlay').disabled=p.at===p.total;
+    $('ritPlay').disabled=p.at===p.total||!!p.seeking;
+    $('ritJump').disabled=$('ritSeek').disabled=p.duration==null||!!p.seeking;
+    $('ritSeek').max=String(Math.floor((p.duration??0)*1000)/1000);
+    $('ritWarning').textContent=[p.seeking?'正在定位…':'可跳至 '+$('ritSeek').max+' 秒',p.note].filter(Boolean).join(' · ');
     $('ritSpeed').value=p.rate===4?'fast':p.rate===1?'normal':'slow';
   }
   if(!st||!d.sent)return;
-  const delay=Date.now()-d.sent;
-  if(delay>=0&&delay<60000){ritLag.push(delay);if(ritLag.length>256)ritLag.shift()}
-  const sorted=ritLag.slice().sort((a,b)=>a-b);
-  const p99=sorted[Math.ceil(sorted.length*.99)-1];
+  ritSample(ritTimings.push,arrival-d.sent);
+  if(st.ackUs!=null)ritSample(ritTimings.ack,st.ackUs/1000);
+  if(st.oldestUs!=null&&!st.lowerBound)ritSample(ritTimings.age,st.oldestUs/1000);
+  const t=d.totals,f=rit.frames;
   const lines=[
     'MBO 待快照 '+st.pending+' 筆 · 本批 '+st.batch+' 包',
-    '處理 P99 '+(st.p99==null?'—':st.p99+' μs')+' · 推送 P99 '+(p99==null?'—':p99.toFixed(1)+' ms'),
-    '閘道 RSS '+(st.rss==null?'—':(st.rss/1024).toFixed(1)+' MiB')+' · 累計 '+st.received.toLocaleString()+' 包',
-    '推送重連 '+ritReconnects+' 次 · 成交緩衝缺口 '+ritMissed+' 筆',
-    st.record==='on'?'● 本機錄製中 · 待寫 '+(st.writeBytes/1024).toFixed(1)+' KiB':st.record==='error'?'錄製失敗 · 檔案不完整':st.record==='capped'?'錄製已達 512 MiB 上限，停止寫入':'錄製關閉'
+    'P50 / P95 / P99　閘道 μs',
+    '等鎖 '+(st.waitUs?.join(' / ')??'—')+' · 處理 '+(st.engineUs?.join(' / ')??(st.p99==null?'—':'P99 '+st.p99)),
+    'P50 / P95 / P99　推送與畫面 ms',
+    '批內最舊包 '+ritPercentiles(ritTimings.age)+(st.lowerBound?'（本批超出量測窗）':'')+' · ACK '+ritPercentiles(ritTimings.ack),
+    '推送 '+ritPercentiles(ritTimings.push)+' · 套用 '+ritPercentiles(ritTimings.apply),
+    '套用後至下幀（估計） '+ritPercentiles(ritTimings.frame),
+    '最舊包至下幀（估計） '+ritPercentiles(ritTimings.total),
+    'CPU '+(st.cpu==null?'—':st.cpu.toFixed(1)+'%')+' · RSS '+(st.rss==null?'—':(st.rss/1024).toFixed(1)+' MiB')+' · 峰值 '+(st.peakRss?(st.peakRss/1024).toFixed(1)+' MiB':'—'),
+    '已收 '+st.received.toLocaleString()+' 包 · 推送重連 '+ritReconnects+' 次 · 成交明細缺口 '+ritMissed+' 筆',
+    ...(ritBreak?['中斷 '+ritUtc(ritBreak)+' → '+(ritResume?ritUtc(ritResume):'等待恢復')+' UTC · 期間深度未知']:[]),
+    ...(t?.[0]?['本段自 '+ritUtc(t[0])+' UTC · '+(t[1]+t[2]+t[3])+' 口 · CVD '+(t[1]-t[2])+' · 未分類 '+t[3],
+      '當日已收（UTC） '+(t[5]+t[6]+t[7])+' 口 · CVD '+(t[5]-t[6])+' · 未分類 '+t[7]]:[]),
+    '熱圖 '+(f.length?ritUtc(f[0].ms)+' → '+ritUtc(f.at(-1)!.ms)+' UTC':'等待取樣'),
+    (atasRoot?'250 ms 取樣':'按推送取樣')+' · '+(d.peaks?'批內峰值':'快照')+' · 缺口 '+ritHeatLoss+' · 淘汰 '+ritEvicted+' 幀',
+    st.record==='on'?'● 本機錄製中 · 待寫 '+(st.writeBytes/1024).toFixed(1)+' KiB':st.record==='error'?'錄製失敗 · 檔案不完整':st.record==='capped'?'錄製已達分檔上限，停止寫入':'錄製關閉'
   ];
   $('ritPerf').textContent=lines.join('\n');
   $('ritPerf').classList.toggle('fault',st.record==='error'||st.record==='capped');
@@ -217,6 +266,9 @@ function ritLadder(rows:RitRow[],max:number){
 }
 function ritReset(symbol:string){
   clearRitAudit('等待逐筆更新');
+  for(const a of Object.values(ritTimings))a.length=0;
+  ritHeatCut=ritPaintPending=false;ritHeatRev=ritEvicted=0;
+  $('ritPerf').textContent='';
   if(atasRoot)$('source').selectedOptions[0].textContent=symbol+' · ATAS X · 等待行情';
   resetFootprint();rit.frames=[];rit.heatRows=0;rit.rows=[];rit.cursor=0;$('ritLevels')._rows=null;rit.selected=null;
   rit.feed=undefined;ritCells.clear();
@@ -235,7 +287,37 @@ function ritSelect(){
   rit.root=$('source').value;
   rit.epoch=0;
   ritReset(rit.root);
-  ritWorker?.terminate();ritLag.length=0;ritMissed=0;ritConnect(++rit.serial);
+  ritWorker?.terminate();ritBreak=ritResume=ritLastSeen=ritHeatLoss=ritMissed=ritReconnects=0;ritConnect(++rit.serial);
+}
+function ritCollectHeat(d:RitDepth,ms:number,recent:boolean,max:number){
+  const prev=rit.frames.at(-1);
+  if(d.heatLost||document.hidden||!recent||!d.image||!d.rows.length||prev&&ms<prev.ms){
+    if(!ritHeatCut&&prev){prev.cut=true;ritHeatLoss++;ritHeatRev++}
+    ritHeatCut=true;
+    if(document.hidden||!recent||!d.image||!d.rows.length||prev&&ms<prev.ms)return;
+  }
+  const take=!prev||ritHeatCut||ms-prev.ms>=(atasRoot?250:1);
+  if(take){
+    if(d.rows.length>250000){ritHeatLoss++;ritHeatCut=true;return}
+    rit.frames.push({ms,rows:d.rows.map(([p,s,q])=>[p,s,q]),max,spikes:new Map()});
+    rit.heatRows+=d.rows.length;
+  }
+  const f=rit.frames.at(-1)!;
+  if(!ritHeatCut&&d.peaks?.length){
+    for(const v of d.peaks){
+      const key=v[1]==='B'?v[0]:-v[0],prior=f.spikes.get(key);
+      if(prior&&prior[2]>=v[2])continue;
+      if(!prior){
+        if(f.spikes.size>=16384||f.rows.length+f.spikes.size>=250000){ritHeatLoss++;f.cut=true;break}
+        rit.heatRows++;
+      }
+      f.spikes.set(key,v);ritHeatRev++;
+    }
+  }
+  ritHeatCut=false;
+  while(rit.frames.length>1800||rit.heatRows>250000){
+    const old=rit.frames.shift()!;rit.heatRows-=old.rows.length+old.spikes.size;ritEvicted++;
+  }
 }
 function ritHeat(c:Ctx,g:PlotView){
   if(!$('ritShow').checked||!rit.frames.length)return;
@@ -245,21 +327,29 @@ function ritHeat(c:Ctx,g:PlotView){
   const peaks=new Map<number,[number,Side,number]>();
   for(let i=0;i<rit.frames.length;i++){
     let f=rit.frames[i],max=f.max;
+    if(i+1<rit.frames.length&&x(rit.frames[i+1].ms/span)<0)continue;
     const a=Math.floor(x(f.ms/span));
     if(a>=edge)break;
     peaks.clear();
+    const firstFrame=i;
     // Keep the peak at each price if multiple samples share a screen column.
     for(;;){
       for(const row of f.rows)if((peaks.get(row[0])?.[2]??0)<=row[2])peaks.set(row[0],row);
       if(i+1===rit.frames.length||Math.floor(x(rit.frames[i+1].ms/span))!==a)break;
       f=rit.frames[++i];max=Math.max(max,f.max);
     }
-    const b=Math.floor(x(Math.min(f.ms+1800,rit.frames[i+1]?.ms??f.ms)/span));
+    const b=Math.floor(x((f.cut?f.ms:Math.min(f.ms+1800,rit.frames[i+1]?.ms??f.ms))/span));
     if(b<0)continue;
     for(const [p,s,q] of peaks.values()){
       const v=Math.sqrt(q/max),top=y(Math.floor(p/grid)*grid)-step/2;
       if(top>bottom||top<-step)continue;
       gridRenderer.rect(a,top,Math.max(1,b-a),Math.max(1,step-.6),v>.85?'#fba135':s==='B'?'#24c2b8':'#ff6874',v>.85?.38:.07+v*.21);
+    }
+    // A peak marks a sample bucket only. Never extend it as standing liquidity.
+    for(let j=firstFrame;j<=i;j++)for(const [p,s,q] of rit.frames[j].spikes.values()){
+      const top=y(Math.floor(p/grid)*grid)-step/2;
+      if(top>bottom||top<-step||q<=(peaks.get(p)?.[2]??0))continue;
+      gridRenderer.rect(a,top,1,Math.max(1,step-.6),q>=max?'#fba135':s==='B'?'#24c2b8':'#ff6874',.69);
     }
   }
   gridRenderer.flush('heat');
@@ -447,17 +537,19 @@ function ritTime(d:RitDepth,now:number){
 }
 // Pushes can stall while this page stays open. Expire RT on the local clock, not on the next push.
 const ritWatch=atasRoot?setInterval(()=>{if(rit.feed&&!ritTime(rit.feed,Date.now())&&ritAudit)clearRitAudit('行情過期，暫停比對')},250):undefined;
-function ritUpdate(d:RithmicFeed){
+function ritUpdate(d:RithmicFeed,arrival=Date.now()){
   if(d.epoch!==rit.epoch||d.symbol!==r.dxSymbol){
+    if(rit.epoch&&rit.epoch!==d.epoch&&!d.player)ritInterrupt();
+    if(d.player)ritLastSeen=ritBreak=ritResume=0;
     ritReset(d.symbol);rit.epoch=d.epoch;config();loadDesk();
     workspace.notes.range=workspace.notes.anchor=null;
     $('source').selectedOptions[0].textContent=d.symbol+(d.player?' · 離線回放':atasRoot?' · ATAS X':' · Rithmic');
   }
   rit.system=d.system;
   $('ritStatus').textContent=d.connection+(d.status?' · '+d.status:'')+(d.engine?' · '+d.engine:'');
-  ritMetrics(d);
   if(!r.rit)throw Error('unexpected book');
   if(!d.rows){
+    ritMetrics(d,arrival);
     clearRitAudit('暫時未接入數據');
     rit.feed=undefined;$('mode').textContent=d.system+' · 暫時未接入數據';
     if(atasRoot)$('source').selectedOptions[0].textContent=d.symbol+' · ATAS X · 等待行情';
@@ -465,22 +557,35 @@ function ritUpdate(d:RithmicFeed){
   }
   const now=Date.now();
   if(d.ticks.length&&d.ticks[0][0]!==rit.cursor+1){
-    ritMissed+=Math.max(0,d.ticks[0][0]-rit.cursor-1);ritReset(d.symbol);$('ritStatus').textContent='接收出現缺口，已另開新段';
+    ritInterrupt();ritMissed+=Math.max(0,d.ticks[0][0]-rit.cursor-1);ritReset(d.symbol);$('ritStatus').textContent='接收出現缺口，已另開新段';
   }
   rit.cursor=d.cursor;
   for(const [seq,ms,price,qty,side] of d.ticks){
     r.trades.push({seq,ms,price,qty,side});
-    if(side!=='N')r.volume+=qty;r.cvd+=side==='B'?qty:side==='A'?-qty:0;
+    if(side!=='N')r.retainedVolume=(r.retainedVolume??0)+qty;
+    r.retainedCvd=(r.retainedCvd??0)+(side==='B'?qty:side==='A'?-qty:0);
+    if(side!=='N')r.volume+=qty;
+    r.cvd+=side==='B'?qty:side==='A'?-qty:0;
   }
   if(d.ticks.length){
     const k=r.trades.length-d.ticks.length;
     if(r.trades.slice(k).some((t,i)=>r.trades[k+i-1]?.ms>t.ms))r.trades.sort((a,b)=>a.ms-b.ms||(('seq' in a&&a.seq)||0)-(('seq' in b&&b.seq)||0));
     if(r.trades.length>60000){
-      for(const t of r.trades.splice(0,r.trades.length-60000)){if(t.side!=='N')r.volume-=t.qty;r.cvd-=sideDelta(t)}
-      cvdAnchor=null;
+      for(const t of r.trades.splice(0,r.trades.length-60000)){
+        if(t.side!=='N')r.retainedVolume!-=t.qty;
+        r.retainedCvd!-=sideDelta(t);
+      }
     }
     r.revision++;
   }
+  if(d.totals){
+    const [,buy,sell,,day,db,ds]=d.totals;
+    r.volume=buy+sell;r.cvd=buy-sell;
+    r.evicted=d.evicted;
+    r.dayBase={day,priorVolume:r.volume-db-ds,priorCvd:r.cvd-db+ds};
+  }
+  r.previousVolume=r.volume-(r.retainedVolume??0);
+  r.previousCvd=r.cvd-(r.retainedCvd??0);
   const rows=rit.rows=d.rows,mbos=rows.filter(a=>a[3]!=null).length;
   r.bbo=d.bbo;r.start=r.trades[0]?.ms||0;
   const recent=ritTime(d,now),last=r.trades.at(-1);
@@ -500,11 +605,12 @@ function ritUpdate(d:RithmicFeed){
   $('ritCount').textContent=(d.image?'深度':'局部深度')+' '+rows.length+' 價  ·  '+(atasRoot?'逐單合計 '+rows.reduce((sum,row)=>sum+(row[3]||0),0)+' 筆':'MBO 已核對 '+mbos+' 價  ·  重建 '+d.gaps+' 次');
   const max=rows.reduce((a,v)=>Math.max(a,v[2]),1);
   const frameTime=Math.floor(d.seen*1000);
-  if(!document.hidden&&recent&&rows.length&&frameTime-(rit.frames.at(-1)?.ms??0)>=(atasRoot?250:1)){
-    rit.frames.push({ms:frameTime,rows:rows.map(([p,s,q])=>[p,s,q]),max});
-    rit.heatRows+=rows.length;
-    while(rit.frames.length>1800||(rit.frames.length>1&&rit.heatRows>250000))rit.heatRows-=rit.frames.shift()!.rows.length;
+  if(frameTime&&d.image){
+    if(ritBreak&&!ritResume&&frameTime>=ritBreak)ritResume=frameTime;
+    ritLastSeen=frameTime;
   }
+  ritCollectHeat(d,frameTime,!!recent,max);
+  ritMetrics(d,arrival);
   if(atasRoot)ritLadder(rows,max);
   else{
     const node=$('ritLevels'),empty=!node.children.length;
@@ -524,7 +630,7 @@ function ritUpdate(d:RithmicFeed){
   if(!last&&d.seen)$('pending').textContent='已訂閱 '+d.symbol+' · 等待首筆新成交，快照不計入 Footprint';
   if(last){
     if(!stocked)display(true,'');
-    const key=[r.revision,Math.floor(r.time/1000),rit.frames.at(-1)?.ms,rit.mbo.rev].join('/');
+    const key=[r.revision,Math.floor(r.time/1000),rit.frames.at(-1)?.ms,ritHeatRev,rit.mbo.rev].join('/');
     if(key!==r.drawKey){r.drawKey=key;draw()}
   }
 }
@@ -535,7 +641,7 @@ function ritConnect(id:number){
   const failed=()=>{
     if(rit.done||id!==rit.serial||closed)return;
     closed=true;worker.terminate();ritReconnects++;
-    ritReset(rit.root);rit.epoch=0;
+    ritInterrupt();ritReset(rit.root);rit.epoch=0;
     $('ritStatus').textContent='本機推送中斷 · 正在重新同步';
     rit.timer=setTimeout(()=>ritConnect(id),1000);
   };
@@ -543,8 +649,24 @@ function ritConnect(id:number){
   worker.onmessage=({data})=>{
     if(rit.done||id!==rit.serial||closed)return;
     try{
+      const arrival=Date.now();
       if(!isRitFeed(data,rit.root))throw Error();
-      ritUpdate(data);
+      const start=globalThis.performance?.now();
+      ritUpdate(data,arrival);
+      if(start!==undefined){
+        const end=performance.now();
+        ritSample(ritTimings.apply,end-start);
+        if(!ritPaintPending&&!document.hidden&&typeof requestAnimationFrame==='function'){
+          ritPaintPending=true;const book=r;
+          requestAnimationFrame(()=>{if(book===r){
+            ritPaintPending=false;
+            if(!document.hidden){
+              ritSample(ritTimings.frame,performance.now()-end);
+              if(data.stats?.receivedAt!=null&&!data.stats.lowerBound)ritSample(ritTimings.total,Date.now()-data.stats.receivedAt);
+            }
+          }});
+        }
+      }
       if(data.stopped){closed=true;worker.terminate();return}
       worker.postMessage(data.seq);
     }catch(e){console.warn('行情資料無效',e instanceof Error?e.name:'');failed()}

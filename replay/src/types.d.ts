@@ -179,6 +179,9 @@ interface SessionBook extends BookBase {
 interface RithmicBook extends BookBase {
   month?:undefined;continuous?:undefined;rit:true;dxSymbol:string;dxTick:number;revision:number;start:number;
   ritHeat(c:Ctx,g:PlotView):void;
+  evicted?:[day:number,buy:number,sell:number];
+  dayBase?:{day:number;priorVolume:number;priorCvd:number};
+  retainedCvd?:number;retainedVolume?:number;
   /** ATAS X only. */
   ritMarks?(c:Ctx,g:PlotView):void;quarters?:Map<number,{priorVolume:number;priorCvd:number}>;drawKey?:string;
 }

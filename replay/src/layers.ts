@@ -16,10 +16,14 @@ function bindLayers(){
     layers.series=fp.history?.series??cvdSeries(r.trades,span);
     if(r.rit){
       r.quarters=new Map();
-      let priorVolume=0;
+      let priorVolume=r.previousVolume??0;
       for(const t of r.trades){
         const b=layers.series.get(Math.floor(t.ms/span)),day=utcDay(t.ms);
-        if(!r.quarters.has(day))r.quarters.set(day,{priorVolume,priorCvd:b!.open});
+        if(!r.quarters.has(day)){
+          const [,buy,sell]=r.evicted?.[0]===day?r.evicted:[0,0,0];
+          r.quarters.set(day,r.dayBase?.day===day?r.dayBase:
+            {priorVolume:priorVolume-buy-sell,priorCvd:b!.open+(r.previousCvd??0)-buy+sell});
+        }
         b!.priorVolume??=priorVolume;
         if(t.side!=='N')priorVolume+=t.qty;
         b!.endVolume=priorVolume;

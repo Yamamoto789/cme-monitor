@@ -25,6 +25,7 @@ impl Direct {
     // collection. Keep absolute sizes and prints, never classify the overlap.
     pub fn baseline(&self, book: &mut Book) {
         book.flow = Flow::default();
+        book.peaks.clear();
         for level in book.levels.values_mut() {
             for o in level.orders.values_mut() {
                 o.born = None;
@@ -125,6 +126,9 @@ impl Direct {
             }
         }
         depth.1 += qty - prior;
+        if book.image && qty > prior && !self.mixed.contains(&p) {
+            book.peaks.push((p, side, depth.1));
+        }
         self.prices.insert(id, p);
         true
     }

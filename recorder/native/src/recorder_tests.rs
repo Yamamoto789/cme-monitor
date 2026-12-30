@@ -106,6 +106,10 @@ fn restart_deduplicates() {
         (info.trades, info.frames, info.frame_ms),
         (1, 0, Some(MS + 2))
     );
+    let mark = |id| Some(Mark { id, ms: MS + id });
+    assert_eq!(second.newest(BTC).unwrap(), mark(3));
+    assert_eq!(second.newest(ETH).unwrap(), mark(1));
+    assert_eq!(second.newest("SOLUSDT").unwrap(), None);
 }
 
 #[test]

@@ -8,6 +8,25 @@ type Depth = BTreeMap<Price, (char, i64)>;
 pub type Row = (Price, char, i64, Option<usize>, Option<Vec<i64>>);
 pub type Tick = (u64, i64, Price, i64, char);
 pub type Request = (Price, Option<String>); // Some(tag) subscribes + requests image, None cancels.
+const HEAT_CAP: usize = 16_384;
+#[derive(Default)]
+struct Peaks {
+    end: u64,
+    log: VecDeque<(Price, char, i64)>,
+}
+impl Peaks {
+    fn clear(&mut self) {
+        self.end += 1; // fence old cursors even when the ring was empty
+        self.log.clear();
+    }
+    fn push(&mut self, row: (Price, char, i64)) {
+        if self.log.len() == HEAT_CAP {
+            self.log.pop_front();
+        }
+        self.end += 1;
+        self.log.push_back(row);
+    }
+}
 const MAX_PENDING: usize = 10_000;
 
 #[derive(Debug)]
@@ -147,6 +166,11 @@ pub struct Book {
     pub(crate) bbo: BTreeMap<char, Price>,
     pub(crate) trades: VecDeque<Tick>,
     pub(crate) cursor: u64,
+    // First trade, B/A/unknown since image epoch, latest UTC midnight, B/A/unknown today.
+    totals: [i64; 8],
+    // UTC day and classified volume evicted from its head, for windows spanning midnight.
+    evicted: [i64; 3],
+    peaks: Peaks,
     pub(crate) gaps: u64,
     pub(crate) image: bool,
 }
@@ -158,6 +182,35 @@ impl Book {
             limit,
             ..Self::default()
         }
+    }
+
+    pub fn totals(&self) -> [i64; 8] {
+        self.totals
+    }
+    pub fn evicted(&self) -> [i64; 3] {
+        self.evicted
+    }
+    pub fn heat_cursor(&self) -> u64 {
+        self.peaks.end
+    }
+    // One bounded journal for all readers. Never overwrite the executable ladder.
+    pub fn peaks_since(&self, cursor: u64) -> (bool, Vec<(Price, char, i64)>) {
+        let start = self.peaks.end - self.peaks.log.len() as u64;
+        let lost = cursor < start || cursor > self.peaks.end;
+        let mut maxima = BTreeMap::<(Price, char), i64>::new();
+        for &(p, side, q) in self
+            .peaks
+            .log
+            .iter()
+            .skip(cursor.saturating_sub(start) as usize)
+        {
+            let max = maxima.entry((p, side)).or_default();
+            *max = (*max).max(q);
+        }
+        (
+            lost,
+            maxima.into_iter().map(|((p, s), q)| (p, s, q)).collect(),
+        )
     }
 
     pub fn requests(&mut self) -> Vec<Request> {
@@ -284,6 +337,7 @@ impl Book {
             self.depth.clear();
             self.stage = None;
             self.image = false;
+            self.peaks.clear();
             for p in self.prices_by_age() {
                 self.remove(p, now, false);
             }
@@ -296,6 +350,7 @@ impl Book {
                 self.stage = None;
                 self.depth.clear();
                 self.image = true;
+                self.peaks.clear();
             }
             4 => self.stage = Some(self.depth.clone()),
             7 => self.stage = None,
@@ -307,13 +362,24 @@ impl Book {
                 continue;
             }
             if qty > 0 {
+                if kind == 7 && self.image && target.get(&p) != Some(&(side, qty)) {
+                    self.peaks.push((p, side, qty));
+                }
                 target.insert(p, (side, qty));
             } else if target.get(&p).is_some_and(|v| v.0 == side) {
                 target.remove(&p);
             }
         }
         if kind == 6 {
-            self.depth = self.stage.take().unwrap();
+            let committed = self.stage.take().unwrap();
+            if self.image {
+                for (&p, &(side, qty)) in &committed {
+                    if self.depth.get(&p) != Some(&(side, qty)) {
+                        self.peaks.push((p, side, qty));
+                    }
+                }
+            }
+            self.depth = committed;
         }
     }
 
@@ -406,8 +472,34 @@ impl Book {
             return;
         }
         self.cursor += 1;
+        let t = &mut self.totals;
+        if self.cursor == 1 {
+            t[0] = ms;
+        }
+        let slot = match side {
+            'B' => 1,
+            'A' => 2,
+            _ => 3,
+        };
+        t[slot] = t[slot].saturating_add(qty);
+        let day = ms.div_euclid(86_400_000) * 86_400_000;
+        if day > t[4] {
+            t[4] = day;
+            t[5..].fill(0);
+        }
+        if day == t[4] {
+            t[slot + 4] = t[slot + 4].saturating_add(qty);
+        }
         if self.trades.len() == 60_000 {
-            self.trades.pop_front();
+            let (_, at, _, q, s) = self.trades.pop_front().unwrap();
+            let day = at.div_euclid(86_400_000) * 86_400_000;
+            if day > self.evicted[0] {
+                self.evicted = [day, 0, 0];
+            }
+            if day == self.evicted[0] && matches!(s, 'A' | 'B') {
+                let v = &mut self.evicted[if s == 'B' { 1 } else { 2 }];
+                *v = v.saturating_add(q);
+            }
         }
         self.trades.push_back((self.cursor, ms, p, qty, side));
         if matches!(side, 'A' | 'B') {
@@ -566,5 +658,71 @@ mod tests {
         assert_eq!(b.trades.len(), 60_000);
         assert_eq!(b.trades.front().unwrap().0, 3);
         assert_eq!(b.cursor, 60_002);
+    }
+}
+
+#[cfg(test)]
+mod retention_tests {
+    use super::*;
+    #[test]
+    fn utc_and_epoch_totals_survive_eviction() {
+        let mut b = Book::new("ESH7".into(), 0);
+        for i in 0..90_000 {
+            b.trade(
+                10 + i,
+                400,
+                1 + i % 3,
+                ['B', 'A', 'N'][i as usize % 3],
+                "",
+                1.,
+            );
+        }
+        assert_eq!(
+            b.totals(),
+            [10, 30000, 60000, 90000, 0, 30000, 60000, 90000]
+        );
+        assert_eq!(b.trades.len(), 60000);
+        assert_eq!(b.evicted(), [0, 10000, 20000]);
+        assert_eq!(b.trades.front().unwrap().0, 30001);
+        b.trade(86400000, 400, 7, 'B', "", 2.);
+        b.trade(86399999, 400, 3, 'A', "", 2.);
+        assert_eq!(b.totals(), [10, 30007, 60003, 90000, 86400000, 7, 0, 0]);
+    }
+    #[test]
+    fn spikes_survive_coalescing_but_not_snapshot_fences() {
+        let mut b = Book::new("ESH7".into(), 0);
+        let change = |q| Some(vec![(400, 'B', q)]);
+        b.mbp(3, change(2), 0.);
+        let start = b.heat_cursor();
+        b.mbp(4, change(900), 1.);
+        b.mbp(5, change(20), 1.);
+        assert_eq!(b.peaks_since(start), (false, vec![]));
+        b.mbp(6, Some(vec![]), 1.);
+        let mid = b.heat_cursor();
+        b.mbp(7, change(2), 2.);
+        assert_eq!(b.peaks_since(start), (false, vec![(400, 'B', 20)]));
+        assert_eq!(b.peaks_since(mid), (false, vec![(400, 'B', 2)]));
+        assert_eq!(b.rows()[0].2, 2);
+        for i in 0..=HEAT_CAP {
+            b.mbp(7, change(3 + (i % 2) as i64), 3.);
+        }
+        assert!(b.peaks_since(mid).0);
+        assert_eq!(b.peaks.log.len(), HEAT_CAP);
+        b.mbp(3, change(1), 4.);
+        assert_eq!(b.peaks_since(mid), (true, vec![]));
+    }
+    #[test]
+    fn direct_mbo_spike_preserves_final_queue() {
+        let mut b = Book::new("NQH7".into(), 0);
+        let mut d = direct::Direct::default();
+        assert!(d.apply(&mut b, 1, Some((400, 'B', 2, Some(1))), 0.));
+        assert!(d.apply(&mut b, 2, Some((401, 'A', 1, Some(1))), 0.));
+        assert!(d.finish(&mut b, 0.));
+        let start = b.heat_cursor();
+        assert!(d.apply(&mut b, 3, Some((400, 'B', 50, Some(2))), 1.));
+        assert!(d.apply(&mut b, 3, None, 1.1));
+        assert!(d.finish(&mut b, 1.1));
+        assert_eq!(b.peaks_since(start), (false, vec![(400, 'B', 52)]));
+        assert_eq!(b.rows()[1].2, 2);
     }
 }

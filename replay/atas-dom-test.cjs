@@ -44,7 +44,7 @@ function page(blank,atas){
     resetFootprint(){},config(){},loadDesk(){},saveDesk(){},paintFootprint(){calls.push('paint')},draw(){calls.push('draw')},
     fp:{g:null},focusDesk:{state:{targets:[]}},setFpRight:(...a)=>calls.push(['right',...a]),fpPalettes:[['#sell','#buy']],
     precise:t=>'~'+t,sideName:s=>s==='B'?'買':'賣',qty:n=>n.toLocaleString('en-US'),num:n=>n.toLocaleString('en-US'),coreMode:()=>true,
-    display(on){context.stocked=on},fmt:p=>(p/4).toFixed(2),stamp:t=>String(t),tag:s=>s==='B'?'green':'red',sideDelta:()=>0});
+    display(on){context.stocked=on},fmt:p=>(p/4).toFixed(2),stamp:t=>String(t),tag:s=>s==='B'?'green':'red',sideDelta:t=>t.side==='B'?t.qty:t.side==='A'?-t.qty:0});
   const source=['mbp-signals','atas-audit','rithmic'].map(n=>readFileSync(join(__dirname,'src',n+'.ts'),'utf8')).join('\n');
   runInContext(blank(source,node=>{throw Error('Cannot erase '+node.getText())}),context,{filename:'rithmic.ts'});
   $('fpColors').selectedIndex=0;$('source').value=atas||'ES';context.ritSelect();
@@ -420,6 +420,42 @@ function audit(blank){
   console.log('PASS locally isolated MBP, independent references, delayed updates, matching, gaps and reset');
 }
 import('ts-blank-space').then(({default:blank})=>{
-  ladder(blank);expiry(blank);others(blank);panel(blank);chart(blank);audit(blank);
+  retention(blank);ladder(blank);expiry(blank);others(blank);panel(blank);chart(blank);audit(blank);
   console.log('PASS: ATAS X ladder keeps rows, order, scroll and selection; RT expires without a push; MBO panel and marks; Rithmic unchanged');
 }).catch(e=>{console.error(e);process.exitCode=1});
+
+function retention(blank){
+  const p=page(blank,'NQ'),rows=book(4),t=p.now(),day=Math.floor(t/86400000)*86400000;
+  const ticks=Array.from({length:60000},(_,i)=>[i+1,t-60000+i,100000,i%2?1:3,i%2?'A':'B']);
+  p.push(rows,{ticks,cursor:60000,totals:[t-60000,90000,30000,0,day,90000,30000,0]});
+  p.wait(20);
+  p.push(rows,{ticks:[[60001,t,100000,7,'A']],cursor:60001,totals:[t-60000,90000,30007,0,day,90000,30007,0],
+    peaks:[[99999,'B',70]]});
+  assert.equal(p.read('r.trades.length'),60000);
+  assert.equal(p.read('r.cvd'),59993);assert.equal(p.read('r.volume'),120007);
+  assert.equal(p.read('r.previousCvd'),3);assert.equal(p.read('r.previousVolume'),3);
+  assert.equal(p.read('rit.frames[0].spikes.get(99999)[2]'),70);
+  assert.equal(p.read('rit.rows.find(v=>v[0]===99999)[2]'),7);
+  p.wait(250);
+  p.push(rows,{epoch:2,ticks:[[1,t+270,100000,2,'B']],cursor:1});
+  assert.equal(p.read('r.cvd'),2);assert.equal(p.read('r.previousCvd'),0);
+  assert.equal(p.read('rit.frames.length'),1);assert.equal(p.read('ritBreak>0&&ritResume>=ritBreak'),true);
+  p.wait(300);
+  p.push(rows,{epoch:2,ticks:[[9,t+570,100000,2,'A']],cursor:9,totals:[t,50,2,1,day,50,2,1]});
+  assert.equal(p.read('ritMissed'),7);assert.equal(p.read('r.cvd'),48);assert.equal(p.read('r.previousCvd'),50);
+  p.read(`for(let i=1;i<=2400;i++)ritCollectHeat({image:true,rows:rit.rows},Date.now()+i*250,true,9)`);
+  assert.equal(p.read('rit.frames.length'),1800);
+  p.read(`for(let i=1;i<=260;i++)ritCollectHeat({image:true,rows:Array(1000).fill(rit.rows[0])},Date.now()+(i+2400)*250,true,9)`);
+  assert.equal(p.read('rit.heatRows'),250000);assert.equal(p.read('rit.frames.length'),250);
+  const a=page(blank,'NQ');a.push(rows);
+  let count=0;
+  for(const ms of [1,8,33,100,250])for(const phase of [0,20,40,60,80])for(const ack of [33,500]){
+    a.wait(phase+ack);
+    const peak=101+count++;
+    a.push(rows,{peaks:[[99999,'B',peak]]});
+    a.wait(ms);a.push(rows,{peaks:[[99999,'B',7]]});
+    assert(a.read('rit.frames.some(f=>f.spikes.get(99999)?.[2]==='+peak+')'));
+  }
+  a.push(rows,{heatLost:true});assert(a.read('ritHeatLoss>0'));
+  console.log('PASS epoch, gap, rolling CVD, 1800 frames / 250k rows and '+count+' pushed peak cases');
+}

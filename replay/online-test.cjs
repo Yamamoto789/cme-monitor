@@ -4,7 +4,7 @@ const {chromium}=require('playwright');
 const {pathToFileURL}=require('node:url');
 const {resolve}=require('node:path');
 async function main(){
-  const real=process.argv.includes('--binance'),browser=await chromium.launch();
+  const real=process.argv.includes('--binance'),browser=await chromium.launch({channel:process.env.CME_CHROME_CHANNEL});
   try{
     const p=await browser.newPage({viewport:{width:1440,height:960}});
     p.setDefaultTimeout(12000);

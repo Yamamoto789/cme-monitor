@@ -314,25 +314,41 @@ impl Book {
     }
 }
 
+/// The newest trade with nothing missing before it, apart from gaps already reported.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Mark {
+    pub id: i64,
+    pub ms: i64,
+}
+
 /// Carried across reconnects.
 #[derive(Default)]
 struct Memory {
     attempts: u32,
-    last_id: Option<i64>,
+    last: Option<Mark>,
+    /// The latest trade gap stays in the status after later reconnects.
+    gap: Option<String>,
+}
+
+fn utc(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms).map_or_else(
+        || ms.to_string(),
+        |at| at.format("%m-%d %H:%M:%S").to_string(),
+    )
 }
 
 struct Session<'a, E> {
     symbol: &'static str,
     emit: &'a E,
     memory: &'a mut Memory,
-    previous_id: Option<i64>,
     trade_id: Option<i64>,
+    /// Newest trade of this session. It becomes the mark once the backfill has connected.
+    newest: Option<Mark>,
     first_ws_id: Option<i64>,
     rest_last_id: Option<i64>,
     book: Option<Book>,
     pending: Vec<Value>,
     applied: u32,
-    gap: bool,
     backfilled: bool,
     announced: bool,
     depth_seen: Instant,
@@ -346,15 +362,14 @@ impl<'a, E: Fn(Event) + Sync> Session<'a, E> {
         Self {
             symbol,
             emit,
-            previous_id: memory.last_id,
             memory,
             trade_id: None,
+            newest: None,
             first_ws_id: None,
             rest_last_id: None,
             book: None,
             pending: Vec::new(),
             applied: 0,
-            gap: false,
             backfilled: false,
             announced: false,
             depth_seen: now,
@@ -417,7 +432,26 @@ impl<'a, E: Fn(Event) + Sync> Session<'a, E> {
             .iter()
             .map(|row| trade_row(row, ["time", "id", "price", "qty", "isBuyerMaker"]))
             .collect::<Result<Vec<_>>>()?;
-        let (first, last) = (trades.first().map(|t| t.id), trades.last().map(|t| t.id));
+        let mark = |trade: &Trade| Mark {
+            id: trade.id,
+            ms: trade.ms,
+        };
+        let (first, last) = (trades.first().map(mark), trades.last().map(mark));
+        if let (Some(seen), Some(first)) = (self.memory.last, first) {
+            if first.id > seen.id + 1 {
+                self.memory.gap = Some(format!(
+                    "中斷期間成交有缺口 · 缺 {} 筆 · {} – {} UTC · 該段深度不可恢復",
+                    first.id - seen.id - 1,
+                    utc(seen.ms),
+                    utc(first.ms)
+                ));
+            }
+        }
+        // REST rows are contiguous, so a repeated request continues from here.
+        if last.is_some_and(|last| self.memory.last.is_none_or(|seen| last.id > seen.id)) {
+            self.memory.last = last;
+        }
+        let last = last.map(|last| last.id);
         for trade in trades {
             self.trade(trade);
         }
@@ -428,9 +462,8 @@ impl<'a, E: Fn(Event) + Sync> Session<'a, E> {
             return Ok(false);
         }
         self.rest_last_id = last;
-        self.gap =
-            matches!((self.previous_id, first), (Some(seen), Some(first)) if first > seen + 1);
         self.backfilled = true;
+        self.advance();
         self.announce();
         Ok(true)
     }
@@ -517,8 +550,25 @@ impl<'a, E: Fn(Event) + Sync> Session<'a, E> {
     }
 
     fn trade(&mut self, trade: Trade) {
-        self.memory.last_id = self.memory.last_id.max(Some(trade.id));
+        if self.newest.is_none_or(|seen| trade.id > seen.id) {
+            self.newest = Some(Mark {
+                id: trade.id,
+                ms: trade.ms,
+            });
+        }
+        self.advance();
         (self.emit)(Event::Trade(trade));
+    }
+
+    /// Socket trades alone do not prove that the outage before them was filled.
+    fn advance(&mut self) {
+        if self.backfilled {
+            if let Some(newest) = self.newest {
+                if self.memory.last.is_none_or(|seen| newest.id > seen.id) {
+                    self.memory.last = Some(newest);
+                }
+            }
+        }
     }
 
     fn announce(&mut self) {
@@ -526,14 +576,13 @@ impl<'a, E: Fn(Event) + Sync> Session<'a, E> {
             return;
         }
         self.announced = true;
-        let message = if self.gap {
-            "接收中 · 中斷期間成交有缺口"
-        } else {
-            "接收中"
+        let message = match &self.memory.gap {
+            Some(gap) => format!("接收中 · {gap}"),
+            None => "接收中".into(),
         };
         (self.emit)(Event::Status {
             state: "live",
-            message: message.into(),
+            message,
         });
     }
 }
@@ -554,12 +603,21 @@ fn retry<T: Transport>(transport: &T, path: &str, tries: u32) -> Fetch {
 }
 
 /// Stream one symbol into `emit` until stop is set. Feed failures are retried.
-pub async fn stream<T, E>(symbol: &'static str, transport: T, emit: E, mut stop: Stop)
-where
+/// `last` is the newest stored trade, so an outage across a restart is reported too.
+pub async fn stream<T, E>(
+    symbol: &'static str,
+    transport: T,
+    emit: E,
+    mut stop: Stop,
+    last: Option<Mark>,
+) where
     T: Transport,
     E: Fn(Event) + Send + Sync,
 {
-    let mut memory = Memory::default();
+    let mut memory = Memory {
+        last,
+        ..Memory::default()
+    };
     while !stop.is_set() {
         emit(Event::Status {
             state: "connecting",

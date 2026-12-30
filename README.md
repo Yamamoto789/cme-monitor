@@ -6,7 +6,7 @@ CME Monitor 是唯讀的訂單流分析工具。縮小主圖看 K 線，放大�
 
 本專案自有程式碼與文件採用 **[MIT 授權](LICENSE)**，包含 Rust 訂單簿、行情閘道、ATAS X 橋接、辨識演算法與前端。可商用、修改及閉源散布，請保留著作權與授權聲明。行情資料、第三方 SDK 和平台程式庫不在授權範圍內。
 
-[完整操作手冊](GUIDE.md) · [MBP 與 MBO 辨識比較](replay/mbp-mbo-report.md) · [Rithmic 直連](CME-RT-MBO-access.md) · [橋接欄位檢查](atas-mbo-probe/README.md)
+[完整操作手冊](GUIDE.md) · [分檔與跨檔回放](rust-gateway/TAPE.md) · [效能與資料缺口驗證](replay/desk-validation.md) · [MBP 與 MBO 辨識比較](replay/mbp-mbo-report.md) · [Rithmic 直連](CME-RT-MBO-access.md) · [橋接欄位檢查](atas-mbo-probe/README.md)
 
 ## 選擇行情來源
 

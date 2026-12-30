@@ -1,4 +1,6 @@
 // Segmented history playback. Needs flow.js first when inlined. Times are integer epoch milliseconds.
+// Indexing is one generator. The constructor runs it at once, build() runs it in short slices.
+const INDEX_STEP=2048,INDEX_SLICE_MS=8;
 class HistoryBook {
   declare start:number;
   declare end:number;
@@ -33,14 +35,43 @@ class HistoryBook {
   declare _moves:FlowMove[];
   declare _event:number;
   declare _shown:number;
-  constructor(chunks:HistoryChunk[]=[]) {
+  /** null leaves the book empty for build() to index. */
+  constructor(chunks:HistoryChunk[]|null=[]) {
+    if(chunks)for(const _ of this._index(chunks,-Infinity));
+  }
+
+  /**
+   * Same result as the constructor followed by seek(time), but returns to the event loop between slices.
+   * check runs after every pause. Throwing there cancels the build and drops the partial index.
+   */
+  static async build(chunks:HistoryChunk[],check:()=>void=()=>{},time=-Infinity) {
+    check();
+    const book=new HistoryBook(null),steps=book._index(chunks,time);
+    // Unlike timers, messages are not slowed down in a background tab.
+    const {port1,port2}=new MessageChannel();
+    try{
+      let until=performance.now()+INDEX_SLICE_MS;
+      while(!steps.next().done){
+        if(performance.now()<until)continue;
+        await new Promise<void>(resolve=>{port1.onmessage=()=>resolve();port2.postMessage(null)});
+        check();
+        until=performance.now()+INDEX_SLICE_MS;
+      }
+      return book;
+    }finally{port1.close()}
+  }
+
+  // Each yield is a point where build() may pause. Keep the work between two yields small.
+  *_index(chunks:HistoryChunk[],time:number):Generator<void,void> {
     const FlowType=typeof module==='undefined'?Flow:require('./flow.js').Flow;
     const ordered=[...chunks].sort((a,b)=>a.start-b.start||a.end-b.end);
-    const ids=new Set<string>(),trades:(Trade|Tick)[]=[],frames:{f:DepthFrame;index:number}[]=[];
-    let start=Infinity,end=-Infinity;
-    ordered.forEach((chunk,index)=>{
+    const ids=new Set<string>();
+    let trades:(Trade|Tick)[]=[],frames:{f:DepthFrame;index:number}[]=[];
+    let start=Infinity,end=-Infinity,seen=0;
+    for(const [index,chunk] of ordered.entries()){
       start=Math.min(start,chunk.start);end=Math.max(end,chunk.end);
       for(const t of chunk.trades||[]){
+        if(!(++seen%INDEX_STEP))yield;
         if(t.id!==undefined&&t.id!==null&&(t.id as number|string)!==''){
           const id=String(t.id);
           if(ids.has(id))continue;
@@ -49,10 +80,11 @@ class HistoryBook {
         trades.push(t);
       }
       for(const f of chunk.frames||[])frames.push({f,index});
-    });
-    // Array sort is stable, so input order decides ties within a millisecond.
-    trades.sort((a,b)=>a.ms-b.ms);
-    frames.sort((a,b)=>a.f.ms-b.f.ms);
+      yield;
+    }
+    // Input order decides ties within a millisecond.
+    trades=yield* HistoryBook._order(trades,t=>t.ms);
+    frames=yield* HistoryBook._order(frames,({f})=>f.ms);
     this.start=Number.isFinite(start)?start:0;
     this.end=Number.isFinite(end)?end:this.start;
 
@@ -66,12 +98,13 @@ class HistoryBook {
       this._tradeMs[i]=ms;
       this._volume[i+1]=this._volume[i]+qty;
       this._cvd[i+1]=this._cvd[i]+(side==='B'?qty:side==='A'?-qty:0);
+      if(!(i%INDEX_STEP))yield;
     }
     this.tradeCount=n;
 
-    this._frames=HistoryBook._unique(frames);
+    this._frames=yield* HistoryBook._unique(frames);
     this._frameMs=Float64Array.from(this._frames,f=>f.ms);
-    this._journal(new FlowType());
+    yield* this._journal(new FlowType());
 
     this.live=true;
     this.flow=new FlowType();
@@ -80,14 +113,45 @@ class HistoryBook {
     this._event=0;
     this._shown=-1;
     this.time=this.start;
-    this.seek(this.start);
+    // Roll the depth history forward in steps, so the final seek has little left to apply.
+    for(let i=0;i<this._events.length&&this._events[i].ms<=Math.min(this.end,time);i+=16){
+      this._flowTo(this._events[i].ms);yield;
+    }
+    this.seek(time);
+  }
+
+  // Stable sort by time. Stored pages are already in order and only cost one pass.
+  static *_order<T>(rows:T[],ms:(row:T)=>number):Generator<void,T[]> {
+    const n=rows.length;
+    let sorted=1;
+    while(sorted<n&&ms(rows[sorted-1])<=ms(rows[sorted]))if(!(++sorted%INDEX_STEP))yield;
+    if(sorted>=n)return rows;
+    for(let at=0;at<n;at+=INDEX_STEP){
+      const run=rows.slice(at,at+INDEX_STEP).sort((a,b)=>ms(a)-ms(b));
+      for(let i=0;i<run.length;i++)rows[at+i]=run[i];
+      yield;
+    }
+    for(let width=INDEX_STEP;width<n;width*=2){
+      const merged:T[]=[];
+      for(let at=0;at<n;at+=2*width){
+        const middle=Math.min(at+width,n),end=Math.min(at+2*width,n);
+        let a=at,b=middle;
+        while(a<middle||b<end){
+          merged.push(b>=end||a<middle&&ms(rows[a])<=ms(rows[b])?rows[a++]:rows[b++]);
+          if(!(merged.length%INDEX_STEP))yield;
+        }
+      }
+      rows=merged;
+    }
+    return rows;
   }
 
   // Drops identical snapshots repeated by overlapping chunks.
-  static _unique(entries:{f:DepthFrame;index:number}[]) {
+  static *_unique(entries:{f:DepthFrame;index:number}[]):Generator<void,DepthFrame[]> {
     const result:DepthFrame[]=[],seen=new Map() as Map<string,number>&{first:number};
     let ms:number|undefined;
     for(const {f,index} of entries){
+      yield;
       if(f.ms!==ms){ms=f.ms;seen.clear()}
       // Only pay for a signature when several snapshots share a millisecond.
       const previous=result.at(-1);
@@ -103,7 +167,7 @@ class HistoryBook {
   }
 
   // Runs every snapshot through Flow once, keeping enough to apply or undo each step.
-  _journal(builder:Flow) {
+  *_journal(builder:Flow):Generator<void,void> {
     const events:JournalEvent[]=[];
     let prices=new Map<number,Record<Side,number>>(),previous:DepthFrame|null=null;
     const record=(ops:BookChange[],ms:number,p:number,b:number,a:number)=>{
@@ -123,6 +187,7 @@ class HistoryBook {
       prices=new Map();previous=null;
     };
     for(const frame of this._frames){
+      yield;
       if(previous&&frame.ms-previous.ms>2500)expire();
       const next=new Map<number,Record<Side,number>>(),ops:BookChange[]=[];
       for(const [key,size] of frame.levels){

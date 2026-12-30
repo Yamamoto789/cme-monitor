@@ -6,8 +6,8 @@ const DAY=86400000,QUARTER=900000,quarterAt=t=>Math.floor(t/QUARTER)*QUARTER;
 const code=name=>fs.readFileSync(__dirname+'/'+name+'.js','utf8');
 const ui={jointMode:{value:'dom'}};
 let clock=0;
-const {measureDom,gradeDom,jointFlow,domFlow}=vm.runInNewContext(
-  code('identify').split('const recognition=')[0]+code('level-flow')+code('sequence')+code('dom-flow')+code('joint')+';({measureDom,gradeDom,jointFlow,domFlow})',
+const {measureDom,gradeDom,sampleDom,jointFlow,domFlow}=vm.runInNewContext(
+  code('identify').split('const recognition=')[0]+code('level-flow')+code('sequence')+code('dom-flow')+code('joint')+';({measureDom,gradeDom,sampleDom,jointFlow,domFlow})',
   {DAY,QUARTER,quarterAt,utcDay:t=>Math.floor(t/DAY)*DAY,pastDepth:{},Date:{now:()=>clock},recognition:{redraw(){}},$:id=>ui[id]??={children:[]}});
 const qty=v=>Math.round(+v*1e8);
 async function scan(file,visit){
@@ -75,14 +75,7 @@ async function audit(month){
     if(!ok||!complete)console.log(new Date(stop).toISOString(),{complete,ok});
     const metrics=measureDom(frames,trades,stop),grade=gradeDom(metrics,t.dir);
     // Approximate the public @100ms stream using the last known state in each bin.
-    function sample(offset){
-      const sampled=[];
-      for(const frame of frames){
-        if(Math.floor((sampled.at(-1)?.ms-offset)/100)===Math.floor((frame.ms-offset)/100))sampled.pop();
-        sampled.push(frame);
-      }
-      return measureDom(sampled,trades,stop);
-    }
+    const sample=offset=>measureDom(sampleDom(frames,100,offset),trades,stop);
     const slower=sample(0),slowGrade=gradeDom(slower,t.dir);
     const offsets=[20,40,60,80].map(x=>gradeDom(sample(x),t.dir));
     if(ok&&metrics){

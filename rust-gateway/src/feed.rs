@@ -116,6 +116,8 @@ impl Market {
 
     pub fn deferred_view(&self, cursor: u64) -> impl FnOnce() -> Value + 'static {
         let (symbol, status, seen) = (self.symbol.clone(), self.status, self.seen);
+        let totals = self.book.totals();
+        let evicted = self.book.evicted();
         let mut v = self.book.view(cursor);
         let clocks = self
             .clocks
@@ -134,7 +136,7 @@ impl Market {
             v.events.clear();
         }
         move || {
-            let mut d = json!({"symbol":symbol,"status":status,"seen":seen,"rows":v.rows,"ticks":v.ticks,
+            let mut d = json!({"evicted":evicted,"totals":totals,"symbol":symbol,"status":status,"seen":seen,"rows":v.rows,"ticks":v.ticks,
         "cursor":v.cursor,"gaps":v.gaps,"image":v.image,"bbo":v.bbo,"pairs":v.pairs,"events":v.events,"signals":v.signals});
             if let Some(mbo) = mbo {
                 d["mbo"] = mbo;

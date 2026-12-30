@@ -16,7 +16,7 @@ use tokio::task::JoinHandle;
 use tokio::time::sleep;
 
 use crate::error::{Error, Result};
-use crate::feed::{stream, Event, Stop, Transport, SYMBOLS};
+use crate::feed::{stream, Event, Mark, Stop, Transport, SYMBOLS};
 use crate::net::Binance;
 
 pub const GIB: u64 = 1 << 30;
@@ -273,9 +273,26 @@ impl Recorder {
         Ok(fs::rename(tmp, self.root.join(STATUS))?)
     }
 
-    fn connect<T: Transport>(&self, transport: &T) -> Workers {
+    /// Read before each connection. A pause, a restart or a new day continues from here.
+    fn newest(&self, symbol: &str) -> Result<Option<Mark>> {
+        let db = self.db.as_ref().ok_or_else(|| Error::new("錄製庫未開啟"))?;
+        let mut last =
+            db.prepare_cached("SELECT id,ms FROM trades WHERE symbol=? ORDER BY id DESC LIMIT 1")?;
+        let mut rows = last.query([symbol])?;
+        Ok(match rows.next()? {
+            Some(row) => Some(Mark {
+                id: row.get(0)?,
+                ms: row.get(1)?,
+            }),
+            None => None,
+        })
+    }
+
+    fn connect<T: Transport>(&self, transport: &T) -> Result<Workers> {
         let (halt, stop) = Stop::channel();
-        let tasks = SYMBOLS.map(|symbol| {
+        let mut tasks = Vec::new();
+        let marks = [self.newest(SYMBOLS[0])?, self.newest(SYMBOLS[1])?];
+        for (symbol, last) in SYMBOLS.into_iter().zip(marks) {
             let shared = self.shared.clone();
             let emit = move |event| {
                 shared
@@ -283,12 +300,18 @@ impl Recorder {
                     .unwrap_or_else(PoisonError::into_inner)
                     .emit(symbol, event)
             };
-            tokio::spawn(stream(symbol, transport.clone(), emit, stop.clone()))
-        });
-        Workers {
-            halt: Some(halt),
-            tasks: tasks.into(),
+            tasks.push(tokio::spawn(stream(
+                symbol,
+                transport.clone(),
+                emit,
+                stop.clone(),
+                last,
+            )));
         }
+        Ok(Workers {
+            halt: Some(halt),
+            tasks,
+        })
     }
 
     async fn disconnect(&self, workers: &mut Workers) {
@@ -316,7 +339,7 @@ impl Recorder {
             let delay = if capacity.reason.is_empty() {
                 self.open()?;
                 if workers.tasks.is_empty() {
-                    *workers = self.connect(transport);
+                    *workers = self.connect(transport)?;
                 }
                 if workers.tasks.iter().any(|task| task.is_finished()) {
                     return Err(Error {

@@ -275,6 +275,7 @@ async fn stream_chart(a: &App, socket: &mut UnixStream, symbol: &str) -> Result<
         let start = Instant::now();
         let at = now();
         let mut s = a.session.lock().unwrap();
+        let acquired = Instant::now();
         if seq == 0 {
             s.clear("ATAS X 已連線");
             s.feed
@@ -321,7 +322,7 @@ async fn stream_chart(a: &App, socket: &mut UnixStream, symbol: &str) -> Result<
                 input.orders,input.trades,view.pairs,input.ids.len(),view.rows.len(),lag*1000.,s.stats.atas_acks);
             report = start;
         }
-        s.stats.observe(start);
+        s.stats.timed(start, acquired);
     }
     Ok(())
 }

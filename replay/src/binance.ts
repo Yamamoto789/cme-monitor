@@ -3,9 +3,16 @@
 type PerpetualNotify=(book:PerpetualBook|null,message:string)=>void;
 /** Recorder hooks. It owns the book's trades and flow log, and empties them on flush. */
 interface PerpetualCapture {
-  ready(book:PerpetualBook):void;tick(book:PerpetualBook,ms:number):void;
+  /** gap is set after a break. No later snapshot can rebuild the depth inside it. */
+  ready(book:PerpetualBook,gap?:DepthGap):void;tick(book:PerpetualBook,ms:number):void;
   flush(book:PerpetualBook|null,frames?:BookFrame[]):void;trade?(data:AggTrade):void;
 }
+/** Local receipt times of the last update before a break and the snapshot after it. */
+interface DepthGap {from:number;to:number}
+// History playback drops a book after 2.5 s without a frame. A recorder waits longer than that before
+// it reconnects, so sizes and holding times never run from one session into the next.
+const SESSION_BREAK=2600,STREAM_STALE=5000;
+const gapTime=(ms:number)=>new Date(ms).toISOString().slice(0,19).replace('T',' ');
 class PerpetualBook {
   declare live:boolean;
   declare raw:Record<Side,Map<number,number>>;
@@ -91,6 +98,7 @@ function streamPerpetual(notify:PerpetualNotify,symbol='BTCUSDT',capture:Perpetu
   if(!['BTCUSDT','ETHUSDT'].includes(symbol))throw Error('未知商品');
   const stream=symbol.toLowerCase();
   let closed=false,session=0,socket:WebSocket|undefined,prints:WebSocket|undefined,timer:Timer|undefined,retry:Timer|undefined,controller:AbortController|undefined,attempts=0;
+  let lastDepth=0; // Kept across sessions, so a failed retry does not shorten the reported gap.
   function cleanup(){
     session++; clearInterval(timer); clearTimeout(retry);
     controller?.abort();
@@ -105,8 +113,9 @@ function streamPerpetual(notify:PerpetualNotify,symbol='BTCUSDT',capture:Perpetu
       if(capture&&ready)capture.flush(book);
       cleanup();
       attempts++;
-      notify(null,reason+((capture||attempts<=3)?' · 將重新同步':' · 請重連'));
-      if(capture||attempts<=3)retry=setTimeout(start,Math.min(30000,1500*attempts));
+      notify(null,reason+((capture||attempts<=3)?' · 將重新同步':' · 請重連')+
+        (capture&&lastDepth?' · 深度自 '+gapTime(lastDepth)+' UTC 中斷':''));
+      if(capture||attempts<=3)retry=setTimeout(start,Math.max(capture?SESSION_BREAK:0,Math.min(30000,1500*attempts)));
     }
     controller=new AbortController();
     socket=new WebSocket('wss://fstream.binance.com/public/ws/'+stream+'@depth@100ms');
@@ -127,7 +136,13 @@ function streamPerpetual(notify:PerpetualNotify,symbol='BTCUSDT',capture:Perpetu
         for(const d of pending)book.diff(d,now);
         pending.length=0;
         ready=true;
-        if(capture)capture.ready(book);
+        const gap=lastDepth?{from:lastDepth,to:now}:undefined;
+        lastDepth=now;
+        if(capture){
+          capture.ready(book,gap);
+          if(gap)notify(null,'錄製中 · 深度缺口 '+gapTime(gap.from)+' – '+gapTime(gap.to)+
+            ' UTC 不可恢復 · 成交只回補最近 1,000 筆，其餘需匯入日檔');
+        }
       }catch(e){fail((e as Error).message)}
     }
     prints.onmessage=socket.onmessage=event=>{
@@ -137,9 +152,12 @@ function streamPerpetual(notify:PerpetualNotify,symbol='BTCUSDT',capture:Perpetu
         const ms=Date.now();
         if(data.s!==symbol||(data.st!=null&&data.st!==1)||Math.abs(ms-data.E)>15000)throw Error('商品或事件時間異常');
         if(data.e==='depthUpdate'){
+          // After sleep, queued messages can run before the timer and would hide the stall.
+          if(ready&&ms-depthSeen>STREAM_STALE)throw Error('行情過期');
           depthSeen=ms;
           if(!ready){pending.push(data);if(!requested)sync();return}
           book.diff(data,ms);
+          lastDepth=ms;
           if(capture)capture.tick(book,ms);
         }else if(data.e==='aggTrade' && ready){
           book.trade(data,data.T);
@@ -150,7 +168,7 @@ function streamPerpetual(notify:PerpetualNotify,symbol='BTCUSDT',capture:Perpetu
     timer=setInterval(()=>{
       if(!current())return;
       const now=Date.now();
-      if((!ready&&now-seen>12000)||(ready&&now-depthSeen>5000))return fail('行情過期');
+      if((!ready&&now-seen>12000)||(ready&&now-depthSeen>STREAM_STALE))return fail('行情過期');
       if(!ready || !book.frames)return;
       if(capture){if(book.frames>100)attempts=0;return}
       if(now-book.start>=1800000||book.trades.length>75000||book.flow.changes>500000){

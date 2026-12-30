@@ -40,6 +40,7 @@ impl Session {
             }
         }
         self.feed.0.clear();
+        self.stats.reset_window();
         self.epoch += 1;
         self.status = status;
     }
@@ -168,7 +169,7 @@ async fn stream(a: &App, ws: &mut Wire, heartbeat: Duration) -> Result<()> {
             _=time::sleep_until(last+Duration::from_secs(20))=>return Err(NETWORK),
             _=beat.tick()=>vec![heartbeat_packet()],
             _=reconcile.tick()=>{let mut s=a.session.lock().unwrap();s.stats.rev+=1;s.feed.reconcile(now())},
-            frame=recv(ws)=>{let bytes=frame?; last=Instant::now();let mut s=a.session.lock().unwrap();let out=s.feed.accept(&bytes,now())?;s.stats.observe(last);out}
+            frame=recv(ws)=>{let bytes=frame?; last=Instant::now();let mut s=a.session.lock().unwrap();let acquired=Instant::now();let out=s.feed.accept(&bytes,now())?;s.stats.timed(last,acquired);out}
         };
         dispatch(ws, packets).await?;
     }
@@ -520,3 +521,6 @@ mod socket_tests {
         assert!(s.feed.0.is_empty());
     }
 }
+
+#[cfg(test)]
+mod soak;

@@ -43,6 +43,8 @@ enum Mode {
     UiTest,
     Replay,
     Verify,
+    /// Rebuild the recorded book at --at without starting the local page.
+    Seek,
     DemoTape,
     DemoFrames,
     Bench,
@@ -63,6 +65,9 @@ struct Args {
     record: Option<std::path::PathBuf>,
     #[arg(long)]
     file: Option<std::path::PathBuf>,
+    /// Unix seconds, Unix milliseconds, or +seconds from the start of the recording.
+    #[arg(long)]
+    at: Option<String>,
     #[arg(long, value_enum, default_value = "test")]
     login: Login,
     #[arg(long, default_value = "")]
@@ -82,7 +87,7 @@ struct Args {
 }
 impl Args {
     fn system(&self) -> &'static str {
-        if matches!(self.mode, Mode::Replay | Mode::Verify) || self.file.is_some() {
+        if matches!(self.mode, Mode::Replay | Mode::Verify | Mode::Seek) || self.file.is_some() {
             return "本機回放";
         }
         if self.mode == Mode::Atas {
@@ -138,13 +143,20 @@ async fn run(mut args: Args) -> Result<u8> {
     if args.file.is_some()
         && (!matches!(
             args.mode,
-            Mode::Replay | Mode::Verify | Mode::DemoTape | Mode::UiTest
+            Mode::Replay | Mode::Verify | Mode::Seek | Mode::DemoTape | Mode::UiTest
         ) || args.record.is_some())
     {
         return Err("錄製與回放請分開執行");
     }
-    if matches!(args.mode, Mode::Replay | Mode::Verify | Mode::DemoTape) && args.file.is_none() {
+    if matches!(
+        args.mode,
+        Mode::Replay | Mode::Verify | Mode::Seek | Mode::DemoTape
+    ) && args.file.is_none()
+    {
         return Err("請使用 --file 指定檔案");
+    }
+    if (args.mode == Mode::Seek) != args.at.is_some() {
+        return Err("seek 需要 --at 指定時間，其他模式不使用 --at");
     }
     if args.mode == Mode::Live && args.contract.is_empty() {
         print!("ES / NQ 合約月份（例如 H7） ");
@@ -159,6 +171,13 @@ async fn run(mut args: Args) -> Result<u8> {
         Mode::DemoFrames => return fixture::demo_frames().map(|_| 0),
         Mode::Dom => return dom::run().await.map(|_| 0),
         Mode::Verify => return tape::verify(args.file.as_deref().unwrap()).map(|_| 0),
+        Mode::Seek => {
+            return tape::locate(
+                args.file.as_deref().unwrap(),
+                args.at.as_deref().unwrap_or_default(),
+            )
+            .map(|_| 0)
+        }
         Mode::DemoTape => {
             let path = args.file.as_deref().unwrap();
             let mut f = feed::Feed(

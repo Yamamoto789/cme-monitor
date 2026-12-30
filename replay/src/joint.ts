@@ -66,6 +66,8 @@ const jointFlow=(()=>{
     const q=book.quarters.get(stop-QUARTER);
     return q?.domVerified&&!q.provisional?domFlow.results.get(stop):null;
   }
+  const stability=(book:MonthBook,t:{ms:number;dir:number})=>
+    domStability(verifiedWindow(book,t.ms+1),domFlow.samples.get(t.ms+1),t.dir);
   function events(d:PerpetualDesk,g:PlotView,end:number,threshold:number):ScanEvent[]{
     if(g.span!==QUARTER||$('jointMode').value==='off')return [];
     const mode=$('jointMode').value,stop=quarterAt(end+1);
@@ -87,7 +89,10 @@ const jointFlow=(()=>{
       }
       if((mode==='level'||mode==='both')&&(!key||mode==='both'&&!grade?.pass))continue;
       if(mode==='dom'&&!grade?.pass)continue;
-      const detail=grade?'DOM '+(grade.pass?'通過':'未通過')+' '+grade.names.length+'/4 '+grade.names.join('、'):'DOM 資料不足';
+      const sampling=grade?stability(d.book,t):null;
+      if(mode==='stableDom'&&!passesAllDomSamples(grade,sampling))continue;
+      const detail=grade?'DOM '+(grade.pass?'通過':'未通過')+' '+grade.names.length+'/4 '+grade.names.join('、')+
+        ' · '+describeStability(sampling):'DOM 資料不足';
       const {oi,depth}=extra(t,d);
       const why=(seq?'上一根出現'+sequenceFlow.names[seq.status]+' · ':'')+(reaction.name||reaction.status==='away'?levelFlow.describe(reaction)+' · ':'')+
         t.names.map(n=>n==='假突破'?'刺穿收回':n).join('＋')+' · 下一根收盤確認 · '+t.factors.join('、')+' · '+detail+
@@ -172,6 +177,13 @@ const jointFlow=(()=>{
     const link=document.createElement('a');link.href=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv'}));
     link.download='BTCUSDT-sequences.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);
   };
+  // Repeatability of the calculation, over every signal. Direction results are reported separately.
+  function samplingReport(rows:SessionSignal[]){
+    if(!rows.length||!futuresDesk.data)return '';
+    const {total,compared,flipped,missing}=summarizeStability(rows.map(t=>stability(futuresDesk.data!.book,t)));
+    return '\n計算一致性　'+(compared?'改變取樣後翻轉 '+flipped+'/'+compared+'（'+(100*flipped/compared).toFixed(1)+'%）':'尚無可比較的訊號')+
+      ' · 覆蓋 '+compared+'/'+total+' · 缺資料 '+missing+' 筆 · 不代表訊號效果';
+  }
   function domReport(){
     const rows=sessionRows(),covered=rows.filter(t=>t.grade);
     const sample=select(covered,$('jointSpacing').value);
@@ -203,15 +215,16 @@ const jointFlow=(()=>{
       (rows.length?' · 聯合訊號 '+rows.length+' 筆 · 資料不足 '+(rows.length-covered.length)+' 筆':'')+
       (sample.length?' · 符合 DOM '+sample.filter(t=>t.grade!.pass).length+' 筆 · 待評估 '+(sample.length-done.length)+' 筆':'')+
       (done.length?'\n原聯合訊號　'+summary(done)+'\n其中符合 DOM　'+summary(done.filter(t=>t.grade!.pass)):
-        '\n只統計開啟本頁後觀測到的收盤資料。');
+        '\n只統計開啟本頁後觀測到的收盤資料。')+samplingReport(rows);
   }
   $('domExport').onclick=()=>{
-    const csv=['decision_utc,dir,status,bid_add_share,ask_pull_share,bid_hold_share,ask_take_share,aligned,move_45m_bp,threshold_pct,level_status,level,level_price,touch_minute_utc,seconds_in_band,volume_btc,attack_share,defense_share,reclaim_bp,reason,both',
-      ...sessionRows().map(t=>[new Date(t.ms+1).toISOString(),t.dir,!t.grade?'missing':t.grade.pass?'pass':'reject',
+    const csv=['decision_utc,dir,status,bid_add_share,ask_pull_share,bid_hold_share,ask_take_share,aligned,move_45m_bp,threshold_pct,level_status,level,level_price,touch_minute_utc,seconds_in_band,volume_btc,attack_share,defense_share,reclaim_bp,reason,both,sampling_runs,sampling_flips,sampling_missing,sampling_dependent',
+      ...sessionRows().map(t=>({t,s:stability(futuresDesk.data!.book,t)})).map(({t,s})=>[new Date(t.ms+1).toISOString(),t.dir,!t.grade?'missing':t.grade.pass?'pass':'reject',
         ...(t.values||[null,null,null,null]),t.grade?.names.join('|'),t.bp?.toFixed(6),recognition.threshold,t.reaction.status,t.reaction.name,t.reaction.price,
         t.reaction.at?new Date(t.reaction.at).toISOString():'',t.reaction.n,t.reaction.local?t.reaction.local/1e8:'',
         t.reaction.pressure,t.reaction.defense,t.reaction.returnBp,t.reaction.reason,
-        t.grade&&['pass','reject'].includes(t.reaction.status!)?+(t.grade.pass&&t.reaction.status==='pass'):''].join(','))].join('\r\n');
+        t.grade&&['pass','reject'].includes(t.reaction.status!)?+(t.grade.pass&&t.reaction.status==='pass'):'',
+        s?.runs,s?.flips,s?.missing,s?.dependent==null?'':+s.dependent].join(','))].join('\r\n');
     const link=document.createElement('a');link.href=URL.createObjectURL(new Blob(['\ufeff',csv],{type:'text/csv'}));
     link.download='BTCUSDT-DOM-session.csv';link.click();setTimeout(()=>URL.revokeObjectURL(link.href),2000);
   };

@@ -251,11 +251,15 @@ struct Run {
 
 impl Run {
     fn new(fake: Fake) -> Self {
+        Self::resume(fake, None)
+    }
+
+    fn resume(fake: Fake, last: Option<Mark>) -> Self {
         let events = Arc::new(Mutex::new(Vec::new()));
         let (halt, stop) = Stop::channel();
         let (log, started) = (events.clone(), Instant::now());
         let emit = move |event| log.lock().unwrap().push((started.elapsed(), event));
-        let task = tokio::spawn(stream(SYMBOLS[0], fake.clone(), emit, stop));
+        let task = tokio::spawn(stream(SYMBOLS[0], fake.clone(), emit, stop, last));
         Self {
             fake,
             events,
@@ -414,6 +418,102 @@ async fn long_outage_reports_gap() {
     run.finish().await;
 }
 
+/// One session per list of REST answers. Each ends after 50 ms, except the last.
+fn outage(answers: Vec<Vec<i64>>, sockets: Vec<Vec<Step>>) -> Fake {
+    let answers = Mutex::new(VecDeque::from(answers));
+    Fake::new(sockets, move |path| {
+        Ok(if path.starts_with("depth?") {
+            snapshot()
+        } else {
+            rest_trades(&answers.lock().unwrap().pop_front().unwrap_or_default())
+        })
+    })
+}
+
+fn broken() -> Vec<Step> {
+    vec![
+        Msg(depth(101, 101, json!([]))),
+        Wait(Duration::from_millis(50)),
+        Fail,
+    ]
+}
+
+fn live_messages(run: &Run) -> Vec<String> {
+    let mut messages = run.messages();
+    messages.retain(|message| message.starts_with("接收中"));
+    messages
+}
+
+#[tokio::test(start_paused = true)]
+async fn short_outage_is_filled_without_a_gap() {
+    let run = Run::new(outage(
+        vec![vec![8, 9], vec![9, 10, 11]],
+        vec![broken(), vec![Msg(depth(101, 101, json!([])))]],
+    ));
+    run.until(|run| live_messages(run).len() == 2).await;
+    assert_eq!(live_messages(&run), ["接收中", "接收中"]);
+    run.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn gap_keeps_its_bounds_after_the_next_reconnect() {
+    let run = Run::new(outage(
+        vec![vec![8, 9], vec![50, 51], vec![51, 52]],
+        vec![broken(), broken(), vec![Msg(depth(101, 101, json!([])))]],
+    ));
+    run.until(|run| live_messages(run).len() == 3).await;
+    let messages = live_messages(&run);
+    assert!(messages[1].contains("缺 40 筆 · 01-01 00:00:01 – 01-01 00:00:01 UTC"));
+    assert!(messages[1].contains("深度不可恢復"));
+    assert_eq!(messages[1], messages[2]);
+    run.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn socket_trades_before_a_failed_backfill_do_not_hide_the_gap() {
+    // The second session sees trade 60, then drops before any REST answer connects to it.
+    let mut fake = outage(
+        vec![vec![8, 9], vec![58, 59, 60]], // An answer is only used once it is delivered.
+        vec![
+            broken(),
+            vec![Msg(trade(60, false)), Wait(Duration::from_millis(5)), Fail],
+            vec![Msg(depth(101, 101, json!([])))],
+        ],
+    );
+    fake.rest_delay = Duration::from_millis(20);
+    let run = Run::new(fake);
+    run.until(|run| live_messages(run).len() == 2).await;
+    assert!(live_messages(&run)[1].contains("缺 48 筆"));
+    run.finish().await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn restart_across_midnight_reports_the_gap_from_the_stored_trade() {
+    // rest_trades stamps id N at 1000+N ms, so the stored trade is on the previous UTC day.
+    let stored = Mark { id: 7, ms: -5000 };
+    let run = Run::resume(
+        outage(
+            vec![vec![20, 21]],
+            vec![vec![Msg(depth(101, 101, json!([])))]],
+        ),
+        Some(stored),
+    );
+    run.until(live).await;
+    assert!(live_messages(&run)[0].contains("缺 12 筆 · 12-31 23:59:55 – 01-01 00:00:01 UTC"));
+    run.finish().await;
+
+    let run = Run::resume(
+        outage(
+            vec![vec![8, 9]],
+            vec![vec![Msg(depth(101, 101, json!([])))]],
+        ),
+        Some(stored),
+    );
+    run.until(live).await;
+    assert_eq!(live_messages(&run), ["接收中"]);
+    run.finish().await;
+}
+
 #[tokio::test(start_paused = true)]
 async fn stale_answers_are_fetched_again() {
     let (books, trades) = (AtomicUsize::new(0), AtomicUsize::new(0));
@@ -555,6 +655,13 @@ async fn preset_stop() {
     let (halt, stop) = Stop::channel();
     halt.send(true).unwrap();
     let fake = Fake::new(vec![], rest(&[]));
-    stream(SYMBOLS[1], fake.clone(), |event| panic!("{event:?}"), stop).await;
+    stream(
+        SYMBOLS[1],
+        fake.clone(),
+        |event| panic!("{event:?}"),
+        stop,
+        None,
+    )
+    .await;
     assert_eq!(fake.opened.load(SeqCst), 0);
 }

@@ -9,7 +9,7 @@ class Socket{
   close(){this.closed=true}
   sendData(data){this.onmessage({data:JSON.stringify({s:'BTCUSDT',E:clock,...data})})}
 }
-const context=vm.createContext({Flow,Date:{now:()=>clock},WebSocket:Socket,AbortController,
+const context=vm.createContext({Flow,Date:class extends Date{static now(){return clock}},WebSocket:Socket,AbortController,
   setInterval:fn=>interval=fn,clearInterval:()=>{},clearTimeout:()=>{},setTimeout:fn=>retry=fn,
   fetch:async()=>({ok:true,json:async()=>({lastUpdateId:lastSeq,bids:[['99','1'],['98','2']],asks:[['100','3'],['101','1']]})})});
 vm.runInContext(fs.readFileSync(__dirname+'/binance.js','utf8'),context);

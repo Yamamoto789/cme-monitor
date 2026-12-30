@@ -8,7 +8,7 @@ const {gunzipSync,gzipSync}=require('node:zlib');
 async function main(){
   const file=process.argv[2];
   const rows=gunzipSync(readFileSync(file)).toString().trim().split('\n').slice(1,-1).map(s=>JSON.parse(s));
-  const browser=await chromium.launch();
+  const browser=await chromium.launch({channel:process.env.CME_CHROME_CHANNEL});
   try{
     const p=await browser.newPage({offline:true,viewport:{width:1480,height:980}});
     const errors=[];p.on('pageerror',e=>errors.push(String(e)));
@@ -16,11 +16,14 @@ async function main(){
     await p.click('#coreToggle'); // Exercise the expanded workspace.
     p.setDefaultTimeout(8000);
     await p.click('#archiveToggle');
+    assert(await p.isVisible('#importAgent'));
     const upload=async f=>{
       await p.setInputFiles('#agentFile',f);
       await p.waitForFunction(()=>!archive.importer);
       return p.textContent('#fillState');
     };
+    assert.match(await upload({name:'spot.cmerec',mimeType:'application/octet-stream',
+      buffer:gzipSync('CME-Monitor/1\n')}),/現貨.*CME-Monitor\/UM\/1.*未寫入/);
     assert.match(await upload({name:'bad.cmerec',mimeType:'application/octet-stream',
       buffer:gzipSync('CME-Monitor/UM/1\n{"symbol":"BTCUSDT","trades":[[0,2,1,9]]}\n')}),/無效/);
     assert.match(await upload(file),/已填入/);
