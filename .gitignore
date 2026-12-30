@@ -41,3 +41,13 @@ obj/
 __pycache__/
 *.py[cod]
 .DS_Store
+
+# Local correspondence and session notes
+/Rithmic-Conformance.txt
+/ISSUE-HISTORY-*.md
+/atas-mbo-bridge/ISSUES.md
+/atas-mbo-bridge/ISSUE-*.md
+*.sqlite3*
+*.pcap*
+*.har
+*.sock

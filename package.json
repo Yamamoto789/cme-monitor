@@ -1,9 +1,11 @@
 {
   "name": "cme-monitor-frontend",
+  "license": "MIT",
   "private": true,
   "type": "commonjs",
   "scripts": {
     "build": "node replay/compile.mjs --types && tsc -p . && node replay/compile.mjs",
+    "build:demo": "npm run build && rust-gateway/cargo.sh build --release --locked && node pack-pulse.mjs && node pack-ui.mjs --pages && node sync-demo.mjs",
     "typecheck": "node replay/compile.mjs --types && tsc -p .",
     "check": "node replay/compile.mjs --check && tsc -p ."
   },

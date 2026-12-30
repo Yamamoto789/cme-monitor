@@ -1,5 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
     <TargetFramework>net10.0</TargetFramework>
     <Nullable>enable</Nullable>
     <AtasBundle Condition="'$(AtasBundle)' == ''">/Applications/ATAS X.app/Contents/MonoBundle</AtasBundle>

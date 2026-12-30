@@ -4,7 +4,9 @@
 
 CME Monitor 是唯讀的訂單流分析工具。縮小主圖看 K 線，放大查看 Footprint。搭配成交量分佈（VRVP、FRVP）、CVD、掛單熱圖與 Smart DOM，可觀察關鍵價位附近的成交與流動性變化。
 
-**原始碼公開，尚未提供開源授權。** 本專案保留自有程式碼的權利，未另行授權修改、再發布或商用。第三方軟體與行情資料各自適用其提供者的條款。倉庫不包含交易帳密、私人行情、第三方 SDK 或 ATAS X 程式庫。
+本專案自有程式碼與文件採用 **[MIT 授權](LICENSE)**，包含 Rust 訂單簿、行情閘道、ATAS X 橋接、辨識演算法與前端。可商用、修改及閉源散布，請保留著作權與授權聲明。行情資料、第三方 SDK 和平台程式庫不在授權範圍內。
+
+[完整操作手冊](GUIDE.md) · [MBP 與 MBO 辨識比較](replay/mbp-mbo-report.md) · [Rithmic 直連](CME-RT-MBO-access.md) · [橋接欄位檢查](atas-mbo-probe/README.md)
 
 ## 選擇行情來源
 
@@ -78,6 +80,14 @@ rust-gateway/cargo.sh test --locked
 雙擊「開啟 Rithmic 行情.command」，按 Enter 選擇 Rithmic Test，依提示輸入合約月份與開發帳密。只想檢查連線時，可執行「測試 Rithmic Test 行情.command」取樣 60 秒。Test 和正式即時行情分開驗證。
 
 只有完成 Conformance 審查、取得正式應用程式核准並確認行情權限後，才選擇 Paper Trading，使用核准的主機和應用程式名稱。能透過 ATAS X 看見 MBO，無法證明自製程式也有直連或同時登入的權限。直連不包含 ATAS 原生分類。
+
+## 原始碼與 Demo 同步
+
+[主倉庫](https://github.com/Yamamoto789/cme-monitor)直接追蹤開發中的原始碼。請在這裡修改核心程式與前端。[Demo 倉庫](https://github.com/Yamamoto789/cme-monitor-demo)存放建置好的公開頁面。兩個倉庫各有獨立提交紀錄。
+
+- 只需 Binance 主圖時，執行 `npm run build && node pack-ui.mjs --pages`，無須 Rithmic SDK。
+- 準備好 Rust 工具鏈與本機 SDK 描述檔後，執行 `npm run build:demo` 可一次重建主圖、ES／NQ 合成回放與 MIT 授權檔。輸出目錄為 `cme-monitor-demo/`，兩個 HTML 都保留 MIT 聲明。指令不登入行情服務，也不會自動推送或部署。
+- npm 的 `private` 和 Cargo 的 `publish = false` 避免誤發套件到套件登錄站。程式碼可在 GitHub 公開取得，使用 MIT 授權。
 
 ## 原始碼導覽
 
