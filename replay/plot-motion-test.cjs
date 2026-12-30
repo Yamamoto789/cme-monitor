@@ -7,7 +7,7 @@ const {pathToFileURL}=require('node:url'),{resolve}=require('node:path');
   try{
     const p=await browser.newPage({viewport:{width:1280,height:720},deviceScaleFactor:2});
     const errors=[];p.on('pageerror',e=>errors.push(e.message));
-    await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../cme-monitor-demo/index.html')).href);
+    await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../dist/index.html')).href);
     const ready=()=>p.waitForFunction(()=>stocked&&r.continuous&&futuresDesk.data?.current&&fp.g?.visible.length>5&&recognition.result?.atr>0,null,{timeout:55000});
     await ready();await p.waitForTimeout(600);
     const settle=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())))));

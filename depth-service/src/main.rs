@@ -203,7 +203,7 @@ fn local_ui(html: String) -> Result<String> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut db = PathBuf::from("btc-depth.sqlite");
-    let mut ui = PathBuf::from("../cme-monitor-demo/index.html");
+    let mut ui = PathBuf::from("../dist/index.html");
     let mut port = 8787u16;
     let mut offline = false;
     let mut args = std::env::args().skip(1);

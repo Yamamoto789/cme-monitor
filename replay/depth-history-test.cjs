@@ -6,7 +6,7 @@ const {resolve}=require('node:path'),{pathToFileURL}=require('node:url');
  try{
  const p=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
  const errors=[];p.on('pageerror',e=>{console.error(e.message);errors.push(e.message)});
- const address=process.argv[2]||pathToFileURL(resolve('cme-monitor-demo/index.html')).href;
+ const address=process.argv[2]||pathToFileURL(resolve('dist/index.html')).href;
  const shot=async n=>{if(process.env.TEST_SCREEN)await p.screenshot({path:process.env.TEST_SCREEN+'/'+n+'.png'})};
  const ready=()=>p.waitForFunction(()=>stocked&&fp.g&&!!recognition.result&&!$('depthStatus').textContent.includes('載入'),null,{timeout:40000});
  await p.goto(address);await ready();

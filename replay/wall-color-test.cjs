@@ -7,7 +7,7 @@ const {resolve}=require('node:path'),{pathToFileURL}=require('node:url');
     const p=await browser.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
     const errors=[];p.on('pageerror',e=>errors.push(e.message));
     p.setDefaultTimeout(12000);
-    await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../cme-monitor-demo/index.html')).href);
+    await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../dist/index.html')).href);
     await p.waitForFunction(()=>stocked&&fp.g?.compact&&recognition.result?.rows.length,null,{timeout:45000});
     const colors=(sizes=[10,20,29.628,37.993,40,37.993])=>p.evaluate(sizes=>{
       const canvas=document.createElement('canvas');canvas.width=310;canvas.height=140;

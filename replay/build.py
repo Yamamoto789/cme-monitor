@@ -75,7 +75,7 @@ def build(online=False, pages=False):
     dest = ROOT / "CME Monitor.html"
     if online:
         import re
-        dest = ROOT / ('cme-monitor-demo/index.html' if pages else 'cme-online/dist/index.html')
+        dest = ROOT / ('dist/index.html' if pages else 'cme-online/dist/index.html')
         dest.parent.mkdir(parents=True, exist_ok=True)
         html = html.replace('<html lang="zh-Hant">','<html lang="zh-Hant" class="hosted">')
         html, removed = re.subn(r'<option value="cme">[^<]*</option>', '', html)

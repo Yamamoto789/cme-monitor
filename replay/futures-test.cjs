@@ -24,7 +24,7 @@ const {resolve}=require('node:path');
       await p.waitForFunction(()=>window.connections.every(s=>s.readyState===WebSocket.CLOSED),null,{timeout:40000});
       assert.equal(sockets.size,0);
     };
-    await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../cme-monitor-demo/index.html')).href);
+    await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../dist/index.html')).href);
     const wait=fn=>p.waitForFunction(fn,null,{timeout:100000});
     await wait(()=>{
       const d=futuresDesk.data;

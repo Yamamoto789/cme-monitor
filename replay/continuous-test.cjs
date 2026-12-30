@@ -21,7 +21,7 @@ const assert=require('node:assert/strict');
       constructor(...args){super(...args);if(this.url.endsWith('@aggTrade'))window.streamUnderTest=this}
     };
   });
-  await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../cme-monitor-demo/index.html')).href);
+  await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../dist/index.html')).href);
   const wait=(fn,arg,timeout=120000)=>p.waitForFunction(fn,arg,{timeout}).catch(async err=>{
     console.log(await p.evaluate(()=>[$('liveState').textContent,$('monthState').textContent,$('feed').textContent,r.failure,r.pos,r.tradeCount]));
     throw err;

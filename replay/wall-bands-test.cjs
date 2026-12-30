@@ -10,8 +10,8 @@ const clickDeskControl=require('./desk-controls.cjs');
     const p=await browser.newPage({viewport:{width:1280,height:720}});
     const errors=[];
     p.on('pageerror',e=>{errors.push(e.message);console.error(e.message)});
-    const page=resolve(__dirname,'../cme-monitor-demo/index.html');
-    const url='https://yamamoto789.github.io/cme-monitor-demo/';
+    const page=resolve(__dirname,'../dist/index.html');
+    const url='https://yamamoto789.github.io/cme-monitor/';
     // Stage only our own HTML in this disposable browser. All market requests are live.
     if(process.argv[2]==='--stage')await p.route(url,r=>r.fulfill({path:page,contentType:'text/html'}));
     await p.goto(process.argv[2]==='--stage'?url:process.argv[2]||pathToFileURL(page).href);

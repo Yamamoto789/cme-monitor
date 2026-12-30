@@ -28,7 +28,7 @@ async function official(p,period,start,end){
     const errors=[];
     p.on('pageerror',e=>{errors.push(e.message);console.error(e)});
     const shot=async name=>{if(process.env.SHOT)await p.screenshot({path:process.env.SHOT+'/'+name+'.png'})};
-    const target=url('cme-monitor-demo/index.html');
+    const target=url('dist/index.html');
     await p.context().setOffline(true);
     await p.goto(target);
     await p.waitForSelector('#monthRetry');

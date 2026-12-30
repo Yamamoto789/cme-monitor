@@ -1,6 +1,6 @@
 # CME Monitor
 
-[訂單流 Live Demo](https://yamamoto789.github.io/cme-monitor-demo/) · [ES／NQ 逐單回放](https://yamamoto789.github.io/cme-monitor-demo/pulse/) · [ATAS X 橋接說明](atas-mbo-bridge/README.md)
+[訂單流 Live Demo](https://yamamoto789.github.io/cme-monitor/) · [ES／NQ 逐單回放](https://yamamoto789.github.io/cme-monitor/pulse/) · [ATAS X 橋接說明](atas-mbo-bridge/README.md)
 
 CME Monitor 是唯讀的訂單流分析工具。縮小主圖看 K 線，放大查看 Footprint。搭配成交量分佈（VRVP、FRVP）、CVD、掛單熱圖與 Smart DOM，可觀察關鍵價位附近的成交與流動性變化。
 
@@ -12,8 +12,8 @@ CME Monitor 是唯讀的訂單流分析工具。縮小主圖看 K 線，放大�
 
 | 入口 | 資料與限制 |
 | --- | --- |
-| [網頁 Demo](https://yamamoto789.github.io/cme-monitor-demo/) | Binance USDⓈ-M 永續合約的公開成交與按價位彙總的深度（MBP）。無法直接得知單筆委託 ID 或排隊順位。 |
-| [ES／NQ 回放](https://yamamoto789.github.io/cme-monitor-demo/pulse/) | 合成的逐筆委託（MBO）範例，可逐步查看委託簿變化。網頁不提供 CME 即時行情。 |
+| [網頁 Demo](https://yamamoto789.github.io/cme-monitor/) | Binance USDⓈ-M 永續合約的公開成交與按價位彙總的深度（MBP）。無法直接得知單筆委託 ID 或排隊順位。 |
+| [ES／NQ 回放](https://yamamoto789.github.io/cme-monitor/pulse/) | 合成的逐筆委託（MBO）範例，可逐步查看委託簿變化。網頁不提供 CME 即時行情。 |
 | ATAS X 橋接 | 讀取本機圖表的 MBO、成交與 ATAS 原生分類。NQ 毫秒版已做即時測試。微秒版已備妥，尚待實測。 |
 | Rithmic R \| Protocol API 直連 | 可獨立於 ATAS X 執行。Rust 版已做離線與本機回環測試。先前連上 Test 的是 Python 版。Paper Trading 正式直連尚待核准及驗證。 |
 
@@ -25,12 +25,11 @@ CME Monitor 是唯讀的訂單流分析工具。縮小主圖看 K 線，放大�
 
 ```sh
 npm ci
-npm run build
-npm run check
-node pack-ui.mjs --pages
+npm run build:demo
+npm run test:demo
 ```
 
-以瀏覽器開啟產生的 `cme-monitor-demo/index.html`。開啟後會向 Binance 請求公開資料，能否載入取決於網路與所在地的服務可用性。建置不會部署網站。要製作本機 ES 歷史回放，可在有權使用 Databento 公開樣本的環境執行 `python3 replay/build.py --fetch`，由本機下載、核對摘要並產生 `CME Monitor.html`。
+以瀏覽器開啟產生的 `dist/index.html`。開啟後會向 Binance 請求公開資料，能否載入取決於網路與所在地的服務可用性。建置不會部署網站。要製作本機 ES 歷史回放，可在有權使用 Databento 公開樣本的環境執行 `python3 replay/build.py --fetch`，由本機下載、核對摘要並產生 `CME Monitor.html`。
 
 ### 離線驗證
 
@@ -81,12 +80,14 @@ rust-gateway/cargo.sh test --locked
 
 只有完成 Conformance 審查、取得正式應用程式核准並確認行情權限後，才選擇 Paper Trading，使用核准的主機和應用程式名稱。能透過 ATAS X 看見 MBO，無法證明自製程式也有直連或同時登入的權限。直連不包含 ATAS 原生分類。
 
-## 原始碼與 Demo 同步
+## Live Demo 自動部署
 
-[主倉庫](https://github.com/Yamamoto789/cme-monitor)直接追蹤開發中的原始碼。請在這裡修改核心程式與前端。[Demo 倉庫](https://github.com/Yamamoto789/cme-monitor-demo)存放建置好的公開頁面。兩個倉庫各有獨立提交紀錄。
+每次推送到 [主倉庫](https://github.com/Yamamoto789/cme-monitor) 的 `main`，[Live Demo 工作流程](https://github.com/Yamamoto789/cme-monitor/actions/workflows/pages.yml)會在乾淨環境建置主圖和 ES／NQ 回放，通過離線測試後部署到 GitHub Pages。其他分支不發布。建置或測試失敗時，線上保留上次成功的版本。也可以在 Actions 選擇 `main` 手動重跑。
 
-- 只需 Binance 主圖時，執行 `npm run build && node pack-ui.mjs --pages`，無須 Rithmic SDK。
-- 準備好 Rust 工具鏈與本機 SDK 描述檔後，執行 `npm run build:demo` 可一次重建主圖、ES／NQ 合成回放與 MIT 授權檔。輸出目錄為 `cme-monitor-demo/`，兩個 HTML 都保留 MIT 聲明。指令不登入行情服務，也不會自動推送或部署。
+- [線上版本](https://yamamoto789.github.io/cme-monitor/version.txt)顯示部署的提交 SHA。舊的 [Demo 網址](https://yamamoto789.github.io/cme-monitor-demo/)和回放書籤會轉往新版。
+- 本機執行 `npm run build:demo` 和 `npm run test:demo` 即可驗證。輸出在 `dist/`，不用提交產生的 HTML，也不用推送第二個倉庫。
+- 工作流程只發布主圖、回放、MIT 授權檔和版本號。無須交易帳號、Rithmic SDK 或跨倉庫存取憑證。
+- 回放使用已公開的 [147 幀合成快照](replay/fixtures/pulse.json)。修改播放介面時會自動重建。若修改 Rust 合成情境，請先在具備本機 SDK 的環境執行 `npm run refresh:pulse`，核對並提交更新後的快照。
 - npm 的 `private` 和 Cargo 的 `publish = false` 避免誤發套件到套件登錄站。程式碼可在 GitHub 公開取得，使用 MIT 授權。
 
 ## 原始碼導覽

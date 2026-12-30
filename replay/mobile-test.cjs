@@ -8,7 +8,7 @@ const {resolve}=require('node:path'),{pathToFileURL}=require('node:url');
     const errors=[];
     p.on('pageerror',err=>errors.push(err.message));
     p.setDefaultTimeout(6000);
-    await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../cme-monitor-demo/index.html')).href);
+    await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../dist/index.html')).href);
     const ready=()=>p.waitForFunction(()=>stocked&&fp.g?.visible.length>5&&recognition.result?.rows.length,null,{timeout:50000});
     const settle=()=>p.evaluate(()=>new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>done())))));
     const tap=async id=>{await p.tap('#'+id);await settle()};

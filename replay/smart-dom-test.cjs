@@ -14,7 +14,7 @@ const {resolve}=require('node:path');
   p.on('request',req=>{
     if(/historicalTrades|[?&](signature|apiKey)=/i.test(req.url())||req.headers()['x-mbx-apikey'])errors.push('unexpected authenticated browser request');
   });
-  await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../cme-monitor-demo/index.html')).href);
+  await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../dist/index.html')).href);
   await p.waitForFunction(()=>r.connected&&futuresDesk.data?.depth?.frames>20&&$('nearRows').children.length===11,null,{timeout:95000});
   assert.equal(await p.evaluate(()=>smartDOM.cap()),local?100:10);
   if(!local){

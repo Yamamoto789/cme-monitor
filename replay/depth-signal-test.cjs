@@ -10,7 +10,7 @@ const {resolve}=require('node:path');
  try{
   const p=await b.newPage({viewport:{width:1280,height:720}}),errors=[];
   p.on('pageerror',e=>errors.push(e.message));
-  await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../cme-monitor-demo/index.html')).href);
+  await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../dist/index.html')).href);
   await p.waitForFunction(()=>r.connected&&recognition.result?.rows.length>2000&&futuresDesk.data.frames.length>9,null,{timeout:80000});
   await p.click('#pastTab');
   await clickDeskControl(p,'signalAudit');

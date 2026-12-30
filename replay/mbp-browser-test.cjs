@@ -15,12 +15,12 @@ const {resolve}=require('node:path'),{pathToFileURL}=require('node:url');
   const status=()=>p.evaluate(()=>[$('mode').textContent,$('liveState').textContent,$('monthState').textContent,$('flowRange').textContent,$('flowFilters').innerText,$('feed').textContent]);
   const shot=async name=>{if(process.env.TEST_SCREEN)await p.screenshot({path:process.env.TEST_SCREEN+'/'+name+'.png'})};
   const wait=async(fn,ms=65000)=>p.waitForFunction(fn,null,{timeout:ms}).catch(async e=>{console.log(await status());throw e});
-  const res=await p.goto(process.argv[2]||pathToFileURL(resolve('cme-monitor-demo/index.html')).href);
+  const res=await p.goto(process.argv[2]||pathToFileURL(resolve('dist/index.html')).href);
   if(process.argv[2]){
     const hash=buf=>require('node:crypto').createHash('sha256').update(buf).digest('hex');
     assert.equal(res.status(),200);
     const online=hash(await res.body());
-    assert.equal(online,hash(require('node:fs').readFileSync('cme-monitor-demo/index.html')));
+    assert.equal(online,hash(require('node:fs').readFileSync('dist/index.html')));
     console.log('PASS public HTML SHA-256',online);
   }
   await wait(()=>stocked&&r.connected&&futuresDesk.data?.frames.length>6);

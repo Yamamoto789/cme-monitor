@@ -5,7 +5,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
   try{
     const p=await b.newPage({viewport:{width:1280,height:720}}),errors=[];
     p.on('pageerror',e=>errors.push(e.message));
-    await p.goto(process.argv[2]||require('node:url').pathToFileURL(require('node:path').resolve(__dirname,'../cme-monitor-demo/index.html')).href);
+    await p.goto(process.argv[2]||require('node:url').pathToFileURL(require('node:path').resolve(__dirname,'../dist/index.html')).href);
     await p.waitForFunction(()=>r.connected&&domFlow.first>0,null,{timeout:70000});
     for(const [at,expected] of [['04:45',false],['05:15',true]]){
       const x=await p.evaluate(async at=>{

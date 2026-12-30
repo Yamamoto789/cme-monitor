@@ -65,11 +65,11 @@ npm ci
 
 ## 線上 Demo 與 dxFeed
 
-[ES／NQ 逐單回放](https://yamamoto789.github.io/cme-monitor-demo/pulse/) 是獨立的合成範例。開啟時停在 ES 5,500.00 掛量 500 口的時刻。按「起始掛量」再播放，或按「單步」觀察逐單與價位先後更新。切到 NQ 時保留同一時間點。頁面只讀取內嵌的 Rust 合成快照，顯示的瀏覽器更新耗時不包含繪製、網路或 Rust 運算。無需帳號，不接受上傳。
+[ES／NQ 逐單回放](https://yamamoto789.github.io/cme-monitor/pulse/) 是獨立的合成範例。開啟時停在 ES 5,500.00 掛量 500 口的時刻。按「起始掛量」再播放，或按「單步」觀察逐單與價位先後更新。切到 NQ 時保留同一時間點。頁面只讀取內嵌的 Rust 合成快照，顯示的瀏覽器更新耗時不包含繪製、網路或 Rust 運算。無需帳號，不接受上傳。
 
-重建此範例可依序執行 `rust-gateway/cargo.sh build --release --locked --offline`、`npm run build`、`node pack-pulse.mjs`。安裝 Playwright 與 Chrome 後用 `node replay/pulse-test.cjs` 測試。輸出為 `.local-data/pulse/index.html`，建置不會部署。發布此頁時只複製這個檔案到 `cme-monitor-demo/pulse/index.html`，保留原有首頁。
+執行 `npm run build:demo` 重建 `dist/pulse/index.html`，無須行情帳密或 SDK。安裝 Playwright 與 Chrome 後可用 `node replay/pulse-test.cjs` 測試。若更新 Rust 合成情境，依[發布說明](README.md#live-demo-自動部署)重新產生合成快照。
 
-[GitHub Pages 公開 Demo](https://yamamoto789.github.io/cme-monitor-demo/) · [公開倉庫](https://github.com/Yamamoto789/cme-monitor-demo)。GitHub Pages 使用 Binance USDⓈ-M 永續合約，預設顯示「BTCUSDT 永續 · 30 日＋即時」。開啟時從最近 30 個完整 UTC 日開始，加上今天的成交。
+[GitHub Pages 公開 Demo](https://yamamoto789.github.io/cme-monitor/) · [公開倉庫](https://github.com/Yamamoto789/cme-monitor)。GitHub Pages 使用 Binance USDⓈ-M 永續合約，預設顯示「BTCUSDT 永續 · 30 日＋即時」。開啟時從最近 30 個完整 UTC 日開始，加上今天的成交。
 
 - 初次開啟為 15m。已收盤 K 線來自 Binance 公開行情 API，包含量、筆數與主動買量。1h 和 1D 在瀏覽器彙總。CVD 從範圍起點累積，逐價資料未齊時先顯示已收盤的淨量折線，隱藏缺少的足跡與 CVD 盤中極值。
 - 瀏覽器直連 Binance USDⓈ-M 的 BTCUSDT 永續合約，使用成交價。即時與近期補數分別讀取 `@aggTrade`、`aggTrades`，以聚合成交 ID 去重及補缺，使用完整成交量 `q`。同價同方向的成交可能合併。盤中以組數計，15 分鐘收盤後核對價量與主動買賣量，改用官方成交筆數。原始交易 ID 可自然跳號，不能用 ID 差值推算筆數。斷線後自動重連，無法讀取合約端點或被限流時顯示狀態，不切回其他市場。
@@ -86,7 +86,7 @@ npm ci
 - 上限約 30 分鐘或 50,000 筆，逾時或斷線會標示狀態。手動重新連線會重置本次統計，切換來源會關閉舊連線。
 - 執行 `npm run build && node pack-ui.mjs --online` 只會生成由瀏覽器讀取 Binance 檔案的版本 `cme-online/dist/index.html`，不會部署。請勿用含歷史樣本的本機版取代線上檔案。執行 `node replay/dx-test.cjs` 使用獨立 Playwright Chromium，另加 `--network` 測試五種商品。公開服務休市或無逐筆時，網路測試可能等不到成交。可用 `node replay/dx-probe.cjs` 單獨測試三種期貨的日摘要、成交、分鐘線與訂單事件。
 
-GitHub Pages 從獨立倉庫 `cme-monitor-demo` 的 `main` 分支根目錄發布。更新時，執行 `npm run build && node pack-ui.mjs --pages` 直接產生無內嵌行情的 `cme-monitor-demo/index.html`，用 `node replay/continuous-test.cjs` 驗證即時接續、斷線與 UTC 跨日，並用 `node replay/zoom-test.cjs --day` 連線核對 Binance 官方 15m、1h、1D K 線、縮放、倒帶及 ETH 真實日檔，程式碼在主倉庫提交，產生的頁面則在 Demo 倉庫提交。請保留 `.nojekyll`。
+推送到主倉庫 `main` 後，[GitHub Actions](https://github.com/Yamamoto789/cme-monitor/actions/workflows/pages.yml) 會自動執行建置、離線測試和 Pages 部署。本機可另用 `node replay/continuous-test.cjs` 驗證即時接續、斷線與 UTC 跨日，並用 `node replay/zoom-test.cjs --day` 連線核對 Binance 官方 15m、1h、1D K 線、縮放、倒帶及 ETH 真實日檔。
 
 ### BTCUSDT 永續合併主圖與自動識別
 

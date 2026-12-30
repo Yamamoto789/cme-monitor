@@ -31,6 +31,8 @@
 # Generated pages, separate deployments, builds and caches
 /CME Monitor.html
 /*.html
+/dist/
+/_site/
 /cme-monitor-demo/
 /cme-online/
 /replay/*.js

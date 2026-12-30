@@ -5,8 +5,8 @@ const {resolve}=require('node:path');
 (async()=>{
   const b=await chromium.launch();
   try{
-    const p=await b.newPage(),url='https://yamamoto789.github.io/cme-monitor-demo/';
-    if(!process.argv[2])await p.route(url,r=>r.fulfill({path:resolve(__dirname,'../cme-monitor-demo/index.html'),contentType:'text/html'}));
+    const p=await b.newPage(),url='https://yamamoto789.github.io/cme-monitor/';
+    if(!process.argv[2])await p.route(url,r=>r.fulfill({path:resolve(__dirname,'../dist/index.html'),contentType:'text/html'}));
     await p.goto(process.argv[2]||url);
     await p.waitForFunction(()=>r.connected&&futuresDesk.data?.wallFlow?.steps.length>80,null,{timeout:105000});
     const result=await p.evaluate(()=>{

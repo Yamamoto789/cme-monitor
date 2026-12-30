@@ -6,8 +6,8 @@ const {resolve}=require('node:path');
   try{
     const p=await b.newPage({viewport:{width:1440,height:900}});
     const errors=[];p.on('pageerror',e=>{console.log(e.message);errors.push(e.message)});
-    const url='https://yamamoto789.github.io/cme-monitor-demo/';
-    if(!process.argv[2])await p.route(url,r=>r.fulfill({path:resolve(__dirname,'../cme-monitor-demo/index.html'),contentType:'text/html'}));
+    const url='https://yamamoto789.github.io/cme-monitor/';
+    if(!process.argv[2])await p.route(url,r=>r.fulfill({path:resolve(__dirname,'../dist/index.html'),contentType:'text/html'}));
     await p.goto(process.argv[2]||url);
     p.setDefaultTimeout(8000);
     const shot=async id=>{if(process.env.TEST_SCREEN)await p.screenshot({path:process.env.TEST_SCREEN+'/'+id+'.png'})};

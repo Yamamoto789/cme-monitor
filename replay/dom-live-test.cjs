@@ -7,7 +7,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
     const p=await b.newPage({viewport:{width:1280,height:720}}),errors=[];
     p.on('pageerror',e=>{console.log(e.message);errors.push(e.message)});
     p.on('request',r=>{if(r.headers()['x-mbx-apikey']||/historicalTrades|[?&](signature|apiKey)=/i.test(r.url()))errors.push('unexpected auth')});
-    await p.goto(process.argv.slice(2).find(a=>!a.startsWith('--'))||require('node:url').pathToFileURL(require('node:path').resolve(__dirname,'../cme-monitor-demo/index.html')).href);
+    await p.goto(process.argv.slice(2).find(a=>!a.startsWith('--'))||require('node:url').pathToFileURL(require('node:path').resolve(__dirname,'../dist/index.html')).href);
     await p.waitForFunction(()=>r.connected&&futuresDesk.data?.depth?.frames>10,null,{timeout:100000});
     for(const mode of ['level','both']){
       await p.selectOption('#jointMode',mode);

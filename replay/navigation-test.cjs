@@ -8,7 +8,7 @@ const {pathToFileURL}=require('node:url'),{resolve}=require('node:path');
     const p=await b.newPage({viewport:{width:1440,height:900},hasTouch:true});
     const errors=[];
     p.on('pageerror',e=>errors.push(e.message));
-    await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../cme-monitor-demo/index.html')).href);
+    await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../dist/index.html')).href);
     await p.waitForFunction(()=>stocked&&fp.g?.compact&&recognition.result?.rows.length>2000,null,{timeout:60000});
     p.setDefaultTimeout(6000);
     const frames=()=>p.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok()))));

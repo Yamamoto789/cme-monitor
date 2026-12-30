@@ -9,7 +9,7 @@ const {resolve}=require('node:path');
     const local=process.argv[2]==='--offline';
     const p=await b.newPage({viewport:{width:1280,height:820},offline:local});
     const errors=[];p.on('pageerror',e=>errors.push(e.message));
-    const url=process.argv[2]&&!local?process.argv[2]:pathToFileURL(resolve(local?'CME Monitor.html':'cme-monitor-demo/index.html')).href;
+    const url=process.argv[2]&&!local?process.argv[2]:pathToFileURL(resolve(local?'CME Monitor.html':'dist/index.html')).href;
     await p.goto(url);
     const ready=()=>p.waitForFunction(()=>stocked&&fp.g&&workspace.key&&fp.g.visible.length>=4);
     await ready();

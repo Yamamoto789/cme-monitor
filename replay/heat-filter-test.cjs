@@ -7,7 +7,7 @@ const {resolve}=require('node:path'),{pathToFileURL}=require('node:url');
     const p=await browser.newPage({viewport:{width:1440,height:900},hasTouch:true,offline:local});
     p.setDefaultTimeout(9000);
     const errors=[];p.on('pageerror',e=>errors.push(e.message));
-    const url=local?pathToFileURL(resolve('CME Monitor.html')).href:process.argv[2]||pathToFileURL(resolve('cme-monitor-demo/index.html')).href;
+    const url=local?pathToFileURL(resolve('CME Monitor.html')).href:process.argv[2]||pathToFileURL(resolve('dist/index.html')).href;
     await p.goto(url);
     const ready=()=>p.waitForFunction(()=>stocked&&fp.g,null,{timeout:50000});
     const settle=()=>p.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok()))));

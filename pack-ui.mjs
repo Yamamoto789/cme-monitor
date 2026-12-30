@@ -42,7 +42,7 @@ assert(!/64155559|ESZ5|2025-09-22|ritToken|<option value="cme">/.test(hosted));
 assert(hosted.includes('const events=[];')&&hosted.includes('const midnightSample=[];')&&hosted.includes('class="hosted"'));
 assert.equal(hosted.split('const deadline=0; /* LOCAL_DOM_DEADLINE */').length,2);
 if(mode){
-  const dest=mode==='--pages'?'cme-monitor-demo':'cme-online/dist';
+  const dest=mode==='--pages'?'dist':'cme-online/dist';
   mkdirSync(dest,{recursive:true});
   emit(dest+'/index.html',hosted);
   process.exit(0);

@@ -7,6 +7,8 @@
 從專案根目錄執行下列命令。需要 Rust 穩定版工具鏈和可編譯 SQLite 的 C 編譯器。腳本會優先選用專案已備妥的 Rust 工具鏈，否則使用系統的 Cargo。首次建置可能需要下載相依套件。
 
 ```sh
+npm ci
+npm run build:demo
 depth-service/cargo.sh run --locked --release
 ```
 
@@ -14,7 +16,7 @@ depth-service/cargo.sh run --locked --release
 
 ```sh
 depth-service/cargo.sh run --locked --release -- \
-  --db btc-depth.sqlite --ui ../cme-monitor-demo/index.html --port 8787 --offline
+  --db btc-depth.sqlite --ui ../dist/index.html --port 8787 --offline
 ```
 
 以上列出三項預設值並啟用離線模式。腳本將工作目錄切到 `depth-service/`，相對路徑從該處起算。請使用已存在的資料夾，並將 SQLite 資料庫和同名的 `-wal`、`-shm` 檔留在本機。

@@ -7,7 +7,7 @@ const {resolve}=require('node:path'),{pathToFileURL}=require('node:url');
     const p=await browser.newPage({viewport:{width:1440,height:900},hasTouch:true});
     p.setDefaultTimeout(12000);
     const errors=[];p.on('pageerror',e=>errors.push(e.message));
-    await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../cme-monitor-demo/index.html')).href);
+    await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../dist/index.html')).href);
     await p.waitForFunction(()=>stocked&&fp.g&&!!futuresDesk.data,null,{timeout:45000}).catch(async e=>{
       console.log('Load state',await p.evaluate(()=>[$('mode').textContent,$('busy').textContent.slice(0,140)]),errors);
       throw e;

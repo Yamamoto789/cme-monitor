@@ -20,7 +20,7 @@ assert.equal(book.unknown,3);assert.equal(book.trades.length,1);
  const errors=[];
  p.on('pageerror',e=>{console.log(e.message);errors.push(e.message)});
  p.on('console',m=>{if(m.type()==='error')console.log(m.text().slice(0,160))});
- await p.goto(pathToFileURL(resolve(__dirname,'../cme-monitor-demo/index.html')).href);
+ await p.goto(pathToFileURL(resolve(__dirname,'../dist/index.html')).href);
  p.setDefaultTimeout(15000);
  assert(await p.evaluate(()=>!events.length&&!midnightSample.length));
  if(!net){

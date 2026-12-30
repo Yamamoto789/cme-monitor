@@ -4,7 +4,7 @@ import {readFileSync, mkdirSync, writeFileSync} from 'node:fs';
 import {fileURLToPath} from 'node:url';
 
 process.chdir(fileURLToPath(new URL('.', import.meta.url)));
-const dir = 'cme-monitor-demo';
+const dir = 'dist';
 const license = readFileSync('LICENSE', 'utf8').trimEnd();
 const main = readFileSync(dir + '/index.html', 'utf8');
 const pulse = readFileSync('.local-data/pulse/index.html', 'utf8');

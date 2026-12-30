@@ -9,7 +9,7 @@ const {resolve}=require('node:path'),{pathToFileURL}=require('node:url');
     const errors=[];
     p.on('pageerror',e=>{console.error(e.message);errors.push(e.message)});
     const ready=()=>p.waitForFunction(()=>stocked&&fp.g&&recognition.result?.rows.length>2000,null,{timeout:50000});
-    await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../cme-monitor-demo/index.html')).href);
+    await p.goto(process.argv[2]||pathToFileURL(resolve(__dirname,'../dist/index.html')).href);
     await ready();
     const settle=()=>p.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(()=>ok())))));
     const shot=async name=>{if(process.env.TEST_SCREEN)await p.screenshot({path:process.env.TEST_SCREEN+'/'+name+'.png'})};

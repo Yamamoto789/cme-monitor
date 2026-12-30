@@ -1,6 +1,6 @@
 // Deterministic price-axis regression. Test the shipped handlers without a feed.
 const assert=require('node:assert/strict'),fs=require('node:fs'),vm=require('node:vm');
-const code=fs.readFileSync(process.argv[2]||'cme-monitor-demo/index.html','utf8');
+const code=fs.readFileSync(process.argv[2]||'dist/index.html','utf8');
 const handlers=code.slice(code.indexOf('function zoomFpPrice('),code.indexOf('fpCanvas.onwheel='));
 assert(handlers.includes('function plotWheel('));
 const frame={edge:720,bottom:440,width:20,right:36,grid:1,step:4,centre:1000,x:m=>m*20,

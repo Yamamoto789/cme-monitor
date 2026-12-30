@@ -7,7 +7,7 @@ const assert=require('node:assert/strict');
 (async()=>{
   const browser=await chromium.launch();
   try{
-    const files=[process.argv[2],resolve(__dirname,'../cme-monitor-demo/index.html')].filter(Boolean);
+    const files=[process.argv[2],resolve(__dirname,'../dist/index.html')].filter(Boolean);
     let base;
     for(const file of files){
       const p=await browser.newPage({viewport:{width:1440,height:900},deviceScaleFactor:2});

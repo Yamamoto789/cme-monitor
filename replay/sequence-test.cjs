@@ -6,7 +6,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
   const p=await b.newPage({viewport:{width:1280,height:720}}),errors=[];
   p.on('pageerror',e=>errors.push(e.message));
   p.on('request',r=>{if(r.headers()['x-mbx-apikey']||/historicalTrades|[?&](signature|apiKey)=/i.test(r.url()))errors.push('unexpected auth')});
-  await p.goto(process.argv[2]||require('node:url').pathToFileURL(require('node:path').resolve(__dirname,'../cme-monitor-demo/index.html')).href);
+  await p.goto(process.argv[2]||require('node:url').pathToFileURL(require('node:path').resolve(__dirname,'../dist/index.html')).href);
   await p.waitForFunction(()=>r.connected&&domFlow.first>0,null,{timeout:85000});
   for(const kind of ['breakout','absorption','false_break']){
     await p.click('[data-kind='+kind+']');

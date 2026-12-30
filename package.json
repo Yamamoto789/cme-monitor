@@ -5,7 +5,9 @@
   "type": "commonjs",
   "scripts": {
     "build": "node replay/compile.mjs --types && tsc -p . && node replay/compile.mjs",
-    "build:demo": "npm run build && rust-gateway/cargo.sh build --release --locked && node pack-pulse.mjs && node pack-ui.mjs --pages && node sync-demo.mjs",
+    "build:demo": "npm run build && node pack-pulse.mjs --snapshot && node pack-ui.mjs --pages && node sync-demo.mjs",
+    "refresh:pulse": "npm run build && rust-gateway/cargo.sh build --release --locked && node pack-pulse.mjs --refresh",
+    "test:demo": "npm run check && node replay/price-axis-synthetic-test.cjs && node replay/mbp-signals-test.cjs && node replay/mbp-nq-test.cjs && node replay/mbp-mbo-compare-test.cjs && node replay/depth-window-test.cjs && node replay/demo-build-test.cjs",
     "typecheck": "node replay/compile.mjs --types && tsc -p .",
     "check": "node replay/compile.mjs --check && tsc -p ."
   },

@@ -5,7 +5,7 @@ const {pathToFileURL}=require('node:url'),{resolve}=require('node:path');
 const clickControl=require('./desk-controls.cjs');
 const baseline=process.argv.includes('--baseline');
 const local=process.argv.includes('--offline');
-const page=process.argv.find(a=>a.endsWith('.html'))||(local?'CME Monitor.html':'cme-monitor-demo/index.html');
+const page=process.argv.find(a=>a.endsWith('.html'))||(local?'CME Monitor.html':'dist/index.html');
 (async()=>{
   const b=await chromium.launch({channel:process.env.CME_CHROME_CHANNEL||'chrome'});
   try{

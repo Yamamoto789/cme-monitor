@@ -16,7 +16,7 @@ import warnings
 
 HOST = 'fapi.binance.com'
 QUERY = '/fapi/v1/historicalTrades?symbol=BTCUSDT&limit=1'
-TEMPLATE = Path(__file__).resolve().parents[1] / 'cme-monitor-demo' / 'index.html'
+TEMPLATE = Path(__file__).resolve().parents[1] / 'dist' / 'index.html'
 MARKER = 'const deadline=0; /* LOCAL_DOM_DEADLINE */'
 SESSION = 8 * 60 * 60
 

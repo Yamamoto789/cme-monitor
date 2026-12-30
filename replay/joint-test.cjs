@@ -6,7 +6,7 @@ console.log('Test directory',output);
 (async()=>{const b=await chromium.launch();try{
 const p=await b.newPage({viewport:{width:1280,height:720}}),errors=[];
 p.on('pageerror',e=>{console.log(e.message,e.stack.slice(0,200));errors.push(e.message)});
-await p.goto(process.argv[2]||require('url').pathToFileURL(path.resolve(__dirname,'../cme-monitor-demo/index.html')).href);
+await p.goto(process.argv[2]||require('url').pathToFileURL(path.resolve(__dirname,'../dist/index.html')).href);
 await p.waitForFunction(()=>r.connected&&recognition.result?.rows.length>2000,null,{timeout:65000});
 await clickDeskControl(p,'jointOpen');await p.click('#jointDepth');
 console.log('range',await p.textContent('#jointRange'));
