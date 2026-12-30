@@ -105,7 +105,9 @@ function isRitFeed(value:unknown,root:string):value is RithmicFeed {
 // This entry point is injected only into the local, same-origin Rithmic desk.
 const ritToken=location.hash.slice(1);
 history.replaceState(null,'','/');
-let ritWorker:Worker|undefined,ritReconnects=0,ritMissed=0;
+let ritWorker:Worker|undefined,ritReconnects=0,ritMissed=0,ritOverWindow=0;
+// Keep the last applied sequence across transport resets, independently of the displayed tail.
+let ritContinuity:{symbol:string,epoch:number,cursor:number}|undefined;
 const ritTimings={push:[] as number[],apply:[] as number[],frame:[] as number[],ack:[] as number[],age:[] as number[],total:[] as number[]};
 let ritPaintPending=false,ritBreak=0,ritResume=0,ritLastSeen=0,ritHeatLoss=0,ritEvicted=0,ritHeatRev=0,ritHeatCut=false;
 function ritSample(values:number[],n:number){
@@ -206,6 +208,7 @@ function ritMetrics(d:RitSession,arrival:number){
   ritSample(ritTimings.push,arrival-d.sent);
   if(st.ackUs!=null)ritSample(ritTimings.ack,st.ackUs/1000);
   if(st.oldestUs!=null&&!st.lowerBound)ritSample(ritTimings.age,st.oldestUs/1000);
+  if(st.lowerBound)ritOverWindow++;
   const t=d.totals,f=rit.frames;
   const lines=[
     'MBO 待快照 '+st.pending+' 筆 · 本批 '+st.batch+' 包',
@@ -216,6 +219,7 @@ function ritMetrics(d:RitSession,arrival:number){
     '推送 '+ritPercentiles(ritTimings.push)+' · 套用 '+ritPercentiles(ritTimings.apply),
     '套用後至下幀（估計） '+ritPercentiles(ritTimings.frame),
     '最舊包至下幀（估計） '+ritPercentiles(ritTimings.total),
+    ...(ritOverWindow?['累計 '+ritOverWindow+' 批超出量測窗，未計入最舊包延遲']:[]),
     'CPU '+(st.cpu==null?'—':st.cpu.toFixed(1)+'%')+' · RSS '+(st.rss==null?'—':(st.rss/1024).toFixed(1)+' MiB')+' · 峰值 '+(st.peakRss?(st.peakRss/1024).toFixed(1)+' MiB':'—'),
     '已收 '+st.received.toLocaleString()+' 包 · 推送重連 '+ritReconnects+' 次 · 成交明細缺口 '+ritMissed+' 筆',
     ...(ritBreak?['中斷 '+ritUtc(ritBreak)+' → '+(ritResume?ritUtc(ritResume):'等待恢復')+' UTC · 期間深度未知']:[]),
@@ -285,6 +289,7 @@ function ritSelect(){
   if(!coreMode())$('coreToggle').click();
   clearTimeout(rit.timer);
   rit.root=$('source').value;
+  ritContinuity=undefined;ritOverWindow=0;
   rit.epoch=0;
   ritReset(rit.root);
   ritWorker?.terminate();ritBreak=ritResume=ritLastSeen=ritHeatLoss=ritMissed=ritReconnects=0;ritConnect(++rit.serial);
@@ -556,10 +561,14 @@ function ritUpdate(d:RithmicFeed,arrival=Date.now()){
     return;
   }
   const now=Date.now();
-  if(d.ticks.length&&d.ticks[0][0]!==rit.cursor+1){
-    ritInterrupt();ritMissed+=Math.max(0,d.ticks[0][0]-rit.cursor-1);ritReset(d.symbol);$('ritStatus').textContent='接收出現缺口，已另開新段';
+  const prior=ritContinuity;
+  if(d.ticks.length&&prior?.epoch===d.epoch&&prior.symbol===d.symbol&&d.ticks[0][0]>prior.cursor+1){
+    ritInterrupt();ritMissed+=d.ticks[0][0]-prior.cursor-1;ritReset(d.symbol);$('ritStatus').textContent='接收出現缺口，已另開新段';
+  }else if(d.ticks.length&&rit.cursor&&d.ticks[0][0]<=rit.cursor){
+    ritReset(d.symbol);
   }
   rit.cursor=d.cursor;
+  ritContinuity={symbol:d.symbol,epoch:d.epoch,cursor:d.cursor};
   for(const [seq,ms,price,qty,side] of d.ticks){
     r.trades.push({seq,ms,price,qty,side});
     if(side!=='N')r.retainedVolume=(r.retainedVolume??0)+qty;
@@ -675,6 +684,7 @@ function ritConnect(id:number){
 }
 function ritEnd(){
   if(rit.done)return;
+  ritContinuity=undefined;
   rit.done=true;ritWorker?.terminate();clearTimeout(rit.timer);clearInterval(ritWatch);rit.serial++;
   fetch('/stop',{method:'POST',headers:ritHeaders,keepalive:true}).catch(()=>{});
   $('source').disabled=$('ritStop').disabled=true;
