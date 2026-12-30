@@ -1,0 +1,93 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'">
+<title>CME Monitor · ES / NQ 逐單回放</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#090f16;--panel:#101923;--line:#263442;--muted:#9aafc4;--mint:#50e1bd;--red:#ff8995;--blue:#84baff}
+body{margin:0;background:var(--bg);color:#eaf2fa;font:14px/1.5 -apple-system,BlinkMacSystemFont,"PingFang TC",sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1160px;margin:auto;padding:0 26px 20px}
+header,nav,.row,.tools,.brand,.group{display:flex;align-items:center;gap:10px}
+header,nav,.row{justify-content:space-between}
+header{height:67px;border-bottom:1px solid var(--line)}
+.brand{letter-spacing:.2px;font-size:17px;font-weight:650}
+.brand svg{width:29px;height:29px}
+.tag{color:#ecc583;background:#2b241a;border:1px solid #53422a;padding:4px 9px;border-radius:5px;font-size:12px}
+nav{margin:23px 0 20px}
+h1,h2,p{margin:0}
+h1{font-size:24px;letter-spacing:1px}
+h2{font-size:15px}
+small,footer,p,.muted{color:var(--muted);font-size:13px}
+nav p{margin-top:4px}
+button,select{background:#192532;font:inherit;border:1px solid #324356;border-radius:6px;padding:8px 14px;cursor:pointer;color:inherit}
+button:hover,select:hover{border-color:var(--blue)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+button:disabled{opacity:.42;cursor:default}
+button[aria-pressed=true]{color:var(--mint);border-color:#318778;background:#13312e}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.15fr);gap:16px}
+section{border:1px solid var(--line);border-radius:10px;background:var(--panel);min-width:0}
+.pad{padding:18px 20px}
+.col{display:flex;flex-direction:column;gap:16px;min-width:0}
+.ladder{overflow:hidden}
+.ladder .row{padding:15px 18px;border-bottom:1px solid var(--line)}
+.bid{color:var(--mint)}.ask{color:var(--red)}
+#depth{height:396px;overflow:auto;scrollbar-width:thin}
+.tick{display:grid;grid-template-columns:1fr 1.1fr 1fr .72fr;text-align:center;height:33px;align-items:center;font:14px ui-monospace,Menlo,monospace}
+.tick span{position:relative;line-height:30px}
+.tick span:nth-child(2){background:#ffffff06}
+.tick i{position:absolute;inset:3px auto 3px 0;border-radius:2px;background:currentColor;opacity:.22}
+.tick .bid i{right:0;left:auto}
+.tick.focus{background:#15332f;font-weight:700;box-shadow:inset 3px 0 var(--mint)}
+.tick.head{font-family:inherit;font-size:12px;background:#0d1620;color:var(--muted)}
+#duration{padding:0 18px 12px;font-size:12px;color:var(--muted)}#queue{border-top:1px solid var(--line);padding:12px 18px 4px;color:var(--muted);font-size:13px}
+#qty{font:600 38px/1.3 ui-monospace,Menlo,monospace;letter-spacing:-1px}
+.metric{margin:9px 0 0}
+#trace{width:100%;display:block;height:auto;margin:2px 0 13px}
+.marks{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.marks button{text-align:left;display:flex;flex-direction:column;gap:3px;padding:8px 12px;font-size:12px}
+.marks strong{font-size:16px}
+#explain{margin-top:14px;min-height:40px}
+.controls{flex:1;display:flex;flex-direction:column;justify-content:space-between;gap:13px}
+input{accent-color:var(--mint);width:100%;margin:0;cursor:pointer}
+#event{color:var(--blue)}
+.tools{gap:7px;flex-wrap:wrap}
+.tools button,.tools select{padding:7px 10px;font-size:13px}
+#play{background:var(--mint);color:#06261f;border-color:transparent;font-weight:bold;min-width:84px}
+#rate{margin-left:auto}
+footer{display:flex;justify-content:space-between;gap:8px;padding:17px 0;flex-wrap:wrap;font-size:12px}
+.empty{padding:45px 10px;color:var(--muted);text-align:center}
+@media(max-width:930px){.layout{grid-template-columns:minmax(0,1fr) minmax(0,1.2fr)}.pad{padding:14px}main{padding:0 14px}.tools{gap:5px}.tools button{padding:7px}}
+@media(max-width:740px){.layout{display:flex;flex-direction:column-reverse;gap:12px}header{height:54px}.col{gap:12px}nav{margin:14px 0}nav p{display:none}h1{font-size:18px}.group button{padding:6px 11px}#qty{font-size:30px}.marks button{padding:7px}.brand{font-size:15px}#depth{height:297px}.tools select{padding:7px 3px}.tools button{padding:7px 6px}#play{min-width:62px}#explain{min-height:0}.controls{gap:10px}}
+</style>
+<main>
+<header><div class="brand"><svg viewBox="0 0 30 30" fill="none" stroke="#50e1bd" stroke-width="3"><path d="M3 9v12m6-17v22m6-15v8m6-17v26m6-21v16"/></svg>CME Monitor</div><span class="tag">合成資料 · 非即時</span></header>
+<nav><div><h1>逐單回放</h1><p>兩個合約共用一條時間軸，切換商品可比較同一瞬間的掛量。</p></div><div class="group"><button id="es">ESH7</button><button id="nq">NQH7</button></div></nav>
+<div class="layout">
+<section class="ladder">
+<div class="row"><h2 id="symbol"></h2><small id="verified"></small></div>
+<div class="tick head"><span class="bid">買量</span><span>價格</span><span class="ask">賣量</span><span>委託數</span></div>
+<div id="depth"></div><div id="queue"></div><div id="duration"></div>
+</section>
+<div class="col">
+<section class="pad">
+<div class="row"><h2 id="level"></h2><small>全段預覽 · 掛量（口）</small></div>
+<div class="row metric"><div><span id="qty" class="bid"></span> 口</div><small id="elapsed"></small></div>
+<svg id="trace" viewBox="0 0 460 132" role="img" aria-label="合成掛量隨時間變化"></svg>
+<div class="marks"><button id="base"></button><button id="peak"></button><button id="end"></button></div>
+<p id="explain"></p>
+</section>
+<section class="pad controls">
+<div class="row"><h2 id="step"></h2><small id="event"></small></div>
+<input type="range" min="0" id="seek" aria-label="回放步驟">
+<div class="tools"><button id="restart">回到起點</button><button id="prev" aria-label="上一步">◀</button><button id="play">▶ 播放</button><button id="next">單步 ▸</button>
+<select id="rate" aria-label="播放速度"><option value=".05">0.05×</option><option value=".25" selected>0.25×</option><option value="1">1×</option><option value="4">4×</option></select></div>
+</section>
+</div></div>
+<footer><span>Rust 離線重建 · 瀏覽器回放快照 · 無行情連線或下單功能</span><span>空白鍵 播放／暫停　← → 逐步檢查</span></footer>
+</main>
+<script type="application/json" id="fixture">/* DATA */</script>
+<script>/* PLAYER */</script>
+</html>

@@ -1,0 +1,78 @@
+body.rit{--rit-width:306px;padding-right:var(--rit-width);background:#09111d}
+.rit :is(#onlineToggle,#openContract,#coreToggle,#offline,#archiveToggle,#helpBtn,#dxPanel,#mboRail,#onlinePanel,#liveStrip,#contractNote,#mboGo,#terminalBar){display:none!important}
+.rit #ritFeed,.rit #ritBook{font:12px/1.5 system-ui;color:#a9bdd4}
+.rit #ritFeed{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:7px 0}
+.rit #ritFeed button{margin-left:auto}
+.rit #ritBook{box-sizing:border-box;position:fixed;inset:0 0 0 auto;width:var(--rit-width);background:#0e1826;border-left:1px solid #223248;padding:12px;overflow:auto}
+.rit #ritBook h3{font:600 13px system-ui;color:#deecff;display:flex;justify-content:space-between;margin:8px 0}
+.rit #ritBook h3 small{font-weight:400;color:#8ba8c9}
+.rit #ritBook :is(#ritLevels,#ritEvents){overflow:auto;max-height:40vh;margin-bottom:10px}
+.rit #ritBook #ritEvents{max-height:28vh}
+.rit #ritBook #ritLevels button,.rit #ritBook #ritEvents div{display:grid;grid-template-columns:1fr 1.2fr 1fr .75fr;border-radius:0;border:0;border-bottom:1px solid #1a2739;font:12px/1.7 Menlo,monospace;text-align:right;width:100%;padding:3px 6px;background-color:transparent}
+.rit #ritBook #ritEvents div{grid-template-columns:1fr 1.5fr 1fr .65fr;font-size:11px;align-items:center}
+.rit #ritBook #ritLevels button:hover,.rit #ritBook #ritLevels .sel{outline:1px solid #5b98c8;outline-offset:-1px}
+.rit #ritQueue,.rit #ritNote,.rit #ritCount{color:#a7bbd7;font-size:12px;padding:6px 0}
+.rit #ritQueue{min-height:42px;border-block:1px solid #2b3951}
+.rit #ritNote{font-size:11px}
+.rit #mode{max-width:none}
+.rit #pending{min-height:180px;display:grid;place-items:center;color:#9eafcb}
+.rit #pending[hidden]{display:none}
+.rit #ritStop{color:#f9b5a7}
+@media(max-width:1020px){body.rit{padding-right:0}.rit #ritBook{position:static;width:100%;border:0}.rit #ritBook #ritLevels{max-height:340px}}
+body.rit #coreBar #drawButton{display:inline-block}
+.rit #ritFeed input{width:auto;vertical-align:middle;margin-right:5px}
+.rit #ritFeed label{display:flex;align-items:center}
+
+body.rit #corePrefs .perpStudy{display:flex}
+.rit #ritFeed label input{margin:0 5px 0 0}
+.rit #ritBook button{cursor:pointer}
+.rit #ritBook #ritEvents div{grid-template-columns:1fr 1.7fr 1fr .56fr}
+.rit #ritBook .ritSignal{color:#ffc87d}
+.rit #ritBook #ritCount{font-variant-numeric:tabular-nums}
+.rit #ritHealth,.rit #ritPlayer{padding:8px 0;border-block:1px solid #26374a;font-variant-numeric:tabular-nums}
+.rit #ritHealth summary{cursor:pointer;color:#b6c9dc}
+.rit #ritHealth small{float:right;color:#66dbc3}
+.rit #ritPerf{white-space:pre-line;line-height:1.7;margin-top:6px;color:#a5bad4}
+.rit #ritPerf.fault{color:#ff9898}
+.rit #ritPlayer>div{display:flex;justify-content:space-between;margin:0 0 7px;color:#ffd07b}
+.rit #ritPlayer :is(select,button){font-size:12px;padding:4px 6px}
+/* MBO events. This markup exists only in ATAS X mode. */
+.rit #ritMbo{background:none;border:0;border-bottom:1px solid #2b3951;border-radius:0;padding-bottom:8px;margin-bottom:6px}
+.rit #ritMbo [data-kind=iceberg]{--ink:#70caff}
+.rit #ritMbo [data-kind=sweep]{--ink:#c1a0ff}
+.rit #ritMbo [data-kind=stop]{--ink:#f2b569}
+.rit #ritMboKinds{display:grid;grid-template-columns:1fr 1fr 1.35fr;gap:4px}
+.rit #ritMboKinds label{display:flex;align-items:center;gap:5px;padding:4px 6px;background:#142133;border:1px solid #26374a;border-top:2px solid var(--ink);border-radius:4px;color:#d2deee;font-size:11px;white-space:nowrap;cursor:pointer}
+.rit #ritMboKinds label:has(input:not(:checked)){border-top-color:#3a4b61;color:#8ba0ba}
+.rit #ritMboKinds input{flex:none;width:12px;height:12px;min-width:0;margin:0;accent-color:var(--ink)}
+.rit #ritMboKinds b{margin-left:auto;font:600 11px Menlo,monospace}
+.rit :is(#ritCover,#ritMboNone){font-size:11px;padding:5px 0 0}
+.rit #ritMboNone{color:#8ba8c9}
+.rit :is(#ritCover,#ritMboNone):empty{display:none}
+.rit #ritMboList{max-height:24vh;overflow:auto;margin-top:6px;scrollbar-width:thin}
+.rit #ritMboList button{display:grid;grid-template-columns:72px 1fr auto;gap:0 6px;width:100%;padding:4px 6px;border:0;border-left:2px solid var(--ink);border-bottom:1px solid #1a2739;border-radius:0;background:transparent;font:11px/1.5 Menlo,monospace;text-align:left;white-space:nowrap}
+.rit #ritMboList button:hover{background:#17293e}
+.rit #ritMboList button[aria-pressed=true]{background:#1b3149}
+.rit #ritMboList b{font-weight:600;color:var(--ink)}
+.rit #ritMboList span:nth-child(3n){text-align:right}
+.rit #ritMboList span:nth-child(n+4){color:#92a8c2}
+.rit #ritMboDetail{margin-top:6px;padding:7px 8px;background:#101d2d;border:1px solid #26374a;border-left:2px solid var(--ink);border-radius:4px;font-size:11px}
+.rit #ritMboDetail[hidden]{display:none}
+.rit #ritMboDetail strong{color:var(--ink)}
+.rit #ritMboDetail div{display:grid;grid-template-columns:42px 1fr}
+.rit #ritMboDetail b{font:11px/1.6 Menlo,monospace;color:#d2deee}
+.rit #ritMboDetail p{margin:4px 0 0;color:#a7bbd7}
+.rit #ritAudit{padding:7px 0;border-bottom:1px solid #2b3951;font-size:12px;color:#d7e5f6}
+.rit #ritAudit summary{cursor:pointer;font-weight:600}
+.rit #ritAudit summary small{float:right}
+.rit #ritAudit small{font:11px/1.5 system-ui;color:#92aac5}
+.rit #ritAudit summary+div{display:flex;gap:6px;margin:6px 0}
+.rit #ritAudit select{flex:1;min-width:0}
+.rit #ritAudit :is(button,select){font-size:11px;padding:4px 6px}
+.rit #ritAudit table{width:100%;font:11px/1.75 Menlo,monospace;border-collapse:collapse;margin:4px 0}
+.rit #ritAudit :is(td,th){padding:1px;text-align:right;border:0}
+.rit #ritAudit :is(td,th):first-child{text-align:left}
+.rit #ritAudit th{color:#9cb1cc;font-weight:400}
+.rit #ritAudit td:nth-child(4){color:#64e4d4}
+.rit #ritAudit label{display:flex;align-items:center;gap:5px;margin:3px 0 6px;font-size:11px}
+.rit #ritAudit input{width:auto;margin:0;accent-color:#64e4d4}

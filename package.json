@@ -1,0 +1,14 @@
+{
+  "name": "cme-monitor-frontend",
+  "private": true,
+  "type": "commonjs",
+  "scripts": {
+    "build": "node replay/compile.mjs --types && tsc -p . && node replay/compile.mjs",
+    "typecheck": "node replay/compile.mjs --types && tsc -p .",
+    "check": "node replay/compile.mjs --check && tsc -p ."
+  },
+  "devDependencies": {
+    "ts-blank-space": "0.10.1",
+    "typescript": "6.0.3"
+  }
+}

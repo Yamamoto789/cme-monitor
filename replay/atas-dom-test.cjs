@@ -1,0 +1,425 @@
+// ATAS X price ladder, RT expiry, MBO panel and chart marks, from the TypeScript source with a counting DOM stub.
+// Synthetic rows only. No browser, network, gateway or generated files.
+const {readFileSync}=require('node:fs'),{join}=require('node:path');
+const {createContext,runInContext}=require('node:vm'),assert=require('node:assert/strict');
+const TOGGLES=['ritIceOn','ritSweepOn','ritChainOn'];
+const ROW=27.4,VIEW=370; // Any row height works. The ladder has to measure it.
+
+function page(blank,atas){
+  const ops={made:0,moved:0,text:0,style:0,html:0,scroll:0},ids={},timers=[],workers=[],markup=[],calls=[];
+  let clock=1_800_000_000_000,scrolled=0;
+  class El {
+    constructor(tag='div'){this.tag=tag;this.dataset={};this.kids=[];this.data='';this.parent=null;this.clientHeight=VIEW;
+      const el=this;this.css={};this.style=new Proxy(this.css,{set(o,k,v){ops.style++;o[k]=v;return true}});
+      this.classes=new Set();this.classList={add:c=>this.classes.add(c),remove:c=>this.classes.delete(c),toggle(c,on){on?el.classes.add(c):el.classes.delete(c)}};}
+    get className(){return [...this.classes].join(' ')} set className(v){this.classes=new Set(v.split(' ').filter(Boolean))}
+    get children(){return this.kids} get firstElementChild(){return this.kids[0]??null}
+    // The ladder walks forward, so remember the position instead of searching for it.
+    get nextElementSibling(){const k=this.parent.kids;if(k[this.at]!==this)this.at=k.indexOf(this);const n=k[this.at+1]??null;if(n)n.at=this.at+1;return n}
+    insertBefore(el,next){ops.moved++;el.remove(true);const k=this.kids,i=next?k.indexOf(next):k.length;k.splice(i,0,el);el.parent=this;el.at=i;return el}
+    remove(quiet){if(!this.parent)return;if(!quiet)ops.moved++;const k=this.parent.kids;k.splice(k.indexOf(this),1);this.parent=null}
+    get textContent(){return this.data+this.kids.map(k=>k.textContent).join('')}
+    set textContent(v){ops.text++;for(const k of this.kids)k.parent=null;this.kids=[];this.data=String(v);if(this.top)this.top=0}
+    set innerHTML(html){ops.html++;this.html=html;for(const k of this.kids)k.parent=null;this.data='';
+      const tag=/^<button/.test(html)?/<(button)( [^>]*)?>.*?<\/button>/g:/<(\w+)([^>]*)>([^<]*)<\/\1>/g;
+      this.kids=[...html.matchAll(tag)].map(([,t,,text],i)=>{const el=new El(t);el.data=text??'';el.parent=this;el.at=i;return el})}
+    get offsetTop(){return this.parent&&this.parent.id==='ritLevels'?500+Math.round(this.parent.kids.indexOf(this)*ROW):500}
+    get scrollTop(){return this.top??0} set scrollTop(v){ops.scroll++;this.top=v}
+    querySelector(sel){return this.kids.find(k=>k.classes.has(sel.slice(1)))??null}
+    closest(tag){let el=this;while(el&&el.tag!==tag)el=el.parent;return el??null}
+    replaceChildren(...k){this.kids=k} get selectedOptions(){return [this.kids[0]]}
+    setAttribute(k,v){(this.attrs??={})[k]=v} scrollIntoView(){calls.push('reveal')}
+    insertAdjacentHTML(at,html){markup.push(html)} append(){} click(){}
+  }
+  const $=id=>{if(!ids[id]){ids[id]=new El();ids[id].id=id}return ids[id]};
+  for(const id of ['ritShow',...(atas?TOGGLES:[])])$(id).checked=true;
+  class Clock extends Date{static now(){return clock}}
+  const context=createContext({$,Map,Set,Date:Clock,console:{warn(){}},
+    location:{hash:'#test',host:'test'},history:{replaceState(){}},window:{addEventListener(){}},
+    document:{documentElement:{dataset:atas?{atas}:{}},body:new El(),hidden:false,getElementById:$,createElement:t=>{ops.made++;return new El(t)}},
+    Option:class{constructor(text,value){const el=new El('option');el.data=text;el.value=value;return el}},
+    Worker:class{constructor(){workers.push(this);this.sent=[]} postMessage(v){this.sent.push(v)} terminate(){this.dead=true}},
+    setInterval:(fn,ms)=>timers.push({fn,ms}),clearInterval:id=>{if(id)timers[id-1].dead=true},setTimeout:()=>1,clearTimeout(){},
+    fetch:async()=>({ok:true}),AbortSignal:{timeout(){}},layers:{},cvdAnchor:null,workspace:{notes:{}},r:{},stocked:false,gridRenderer:{name:'test'},
+    resetFootprint(){},config(){},loadDesk(){},saveDesk(){},paintFootprint(){calls.push('paint')},draw(){calls.push('draw')},
+    fp:{g:null},focusDesk:{state:{targets:[]}},setFpRight:(...a)=>calls.push(['right',...a]),fpPalettes:[['#sell','#buy']],
+    precise:t=>'~'+t,sideName:s=>s==='B'?'買':'賣',qty:n=>n.toLocaleString('en-US'),num:n=>n.toLocaleString('en-US'),coreMode:()=>true,
+    display(on){context.stocked=on},fmt:p=>(p/4).toFixed(2),stamp:t=>String(t),tag:s=>s==='B'?'green':'red',sideDelta:()=>0});
+  const source=['mbp-signals','atas-audit','rithmic'].map(n=>readFileSync(join(__dirname,'src',n+'.ts'),'utf8')).join('\n');
+  runInContext(blank(source,node=>{throw Error('Cannot erase '+node.getText())}),context,{filename:'rithmic.ts'});
+  $('fpColors').selectedIndex=0;$('source').value=atas||'ES';context.ritSelect();
+  let seq=0;
+  return {$,ops,workers,timers,context,ids,markup,calls,read:code=>runInContext(code,context),
+    now:()=>clock,
+    wait(ms){clock+=ms;for(const t of timers)if(!t.dead)t.fn()},
+    worker:()=>workers.at(-1),
+    push(rows,patch={}){
+      const symbol=(atas||'ES')+'H7',bid=rows?.find(v=>v[1]==='B')?.[0],ask=rows?.findLast(v=>v[1]==='A')?.[0];
+      const d={seq:++seq,symbol,epoch:1,connection:'測試',system:atas?'ATAS X':'Rithmic',engine:'Rust',stopped:false,limit:0,
+        ...(rows?{rows,status:'逐筆更新',seen:clock/1000,ticks:[],events:[],signals:[],bbo:{B:bid,A:ask},cursor:0,gaps:0,pairs:0,image:true}:{}),...patch};
+      for(const k in ops)ops[k]=0;
+      workers.at(-1).onmessage({data:structuredClone(d)});
+      assert.equal(!!workers.at(-1).dead,d.stopped,'feed was rejected');
+      return {...ops};
+    }
+  };
+}
+const book=(n,mid=100000)=>Array.from({length:n},(_,i)=>{const p=mid+n/2-1-i;return [p,p>=mid?'A':'B',5+i%7,1,[5+i%7]]});
+const quantity=(row,q)=>{row[2]=q;row[4]=[q]};
+const prices=p=>p.$('ritLevels').kids.map(el=>+el.dataset.price);
+const cells=el=>el.kids.map(k=>k.textContent);
+const rt=p=>[p.$('mode').textContent,p.$('source').selectedOptions[0].textContent];
+const live=p=>rt(p).every(t=>/(^| )RT · MBO$/.test(t));
+const dead=p=>rt(p).every(t=>!/RT/.test(t.replace('非 RT','')));
+
+function ladder(blank){
+  const p=page(blank,'NQ'),node=p.$('ritLevels');let rows=book(1400);
+  assert.equal(p.push(rows).made,1400);
+  assert.deepEqual(prices(p),rows.map(v=>v[0]));
+  assert.deepEqual(cells(node.kids[0]),['','25174.75','5','1']);
+  assert.deepEqual(cells(node.kids[700]),['5','24999.75','','1']);
+  // The first view is centred on the best bid whatever the real row height is.
+  assert(Math.abs(node.scrollTop-(700*ROW-VIEW/2))<=1,'spread is off screen: '+node.scrollTop);
+
+  // An identical book leaves every row alone.
+  const before=[...node.kids];node.top=1234;
+  let ops=p.push(rows);assert.equal(ops.made+ops.moved+ops.scroll,0);const idle={...ops};
+  // Twenty changed quantities write twenty rows.
+  for(let i=690;i<710;i++)quantity(rows[i],rows[i][2]===9?8:9);
+  ops=p.push(rows);
+  assert.equal(ops.made+ops.moved+ops.scroll,0);
+  assert.equal(ops.text-idle.text,40);assert(ops.style-idle.style<=20&&ops.html===idle.html);
+  assert(node.kids.every((el,i)=>el===before[i])&&node.scrollTop===1234);
+
+  // Choose a price, then keep its queue, highlight and node through updates.
+  const chosen=node.kids[705],price=+chosen.dataset.price;
+  node.onclick({target:chosen.kids[1]});
+  assert.equal(chosen.className,'sel');assert.match(p.$('ritQueue').textContent,/前 1 筆（口）  9$/);
+  rows[705][3]=2;rows[705][4]=[3,6];p.push(rows);
+  assert.match(p.$('ritQueue').textContent,/前 2 筆（口）  3 → 6$/);
+  assert.deepEqual(cells(chosen),['9',(price/4).toFixed(2),'','2']);
+
+  // Prices enter at both ends and in the middle, and leave. Survivors keep their node and their order.
+  const gone=rows.splice(705,1)[0];rows.splice(10,3);
+  rows.unshift([200000,'A',2,1,[2]]);rows.push([4,'B',2,1,[2]]);
+  ops=p.push(rows);
+  assert.equal(ops.made,2);assert.equal(ops.moved,6);assert.equal(ops.scroll,0);
+  assert.deepEqual(prices(p),rows.map(v=>v[0]));assert.match(p.$('ritQueue').textContent,/已離開可見深度/);
+  rows=[...rows,gone].sort((a,b)=>b[0]-a[0]);p.push(rows);
+  assert.deepEqual(prices(p),rows.map(v=>v[0]));
+  const back=node.kids.filter(el=>el.className==='sel');assert.deepEqual(back.map(el=>+el.dataset.price),[price]);
+  node.onclick({target:node.kids[3]});assert.deepEqual(node.kids.filter(el=>el.className==='sel'),[node.kids[3]]);
+
+  // The best bid turns into an ask of the same size.
+  const top=rows.findIndex(v=>v[1]==='B'),swap=rows[top],text=cells(node.kids[top]);swap[1]='A';p.push(rows);
+  assert.deepEqual(cells(node.kids[top]),['',text[1],text[0],text[3]]);assert.match(node.kids[top].css.backgroundImage,/to left,#a43b5155/);
+
+  // Now with a larger size too. A new peak rescales the other bars, and missing priority shows no queue.
+  const i=rows.findIndex(v=>v[1]==='B'),el=node.kids[i];rows[i]=[rows[i][0],'A',100,3,null];p.push(rows);
+  assert.equal(node.kids[i],el);assert.deepEqual(cells(el),['',(rows[i][0]/4).toFixed(2),'100','3']);
+  assert.equal(el.css.backgroundImage,'linear-gradient(to left,#a43b5155 100%,transparent 0)');
+  assert.equal(node.kids[0].css.backgroundImage,'linear-gradient(to left,#a43b5155 2%,transparent 0)');
+  node.onclick({target:el});assert.match(p.$('ritQueue').textContent,/暫無已核對的排隊資料/);
+
+  // A new session starts over, with no row or selection left from the old one.
+  rows=book(1300,90000);assert.equal(p.push(rows,{epoch:2}).made,1300);
+  assert.deepEqual(prices(p),rows.map(v=>v[0]));assert(!node.querySelector('.sel'));
+  assert(Math.abs(node.scrollTop-(650*ROW-VIEW/2))<=1);
+}
+function expiry(blank){
+  const rows=book(20),open=()=>{const p=page(blank,'NQ');p.push(rows);assert(live(p),rt(p).join());return p};
+  // No further push arrives. The page itself has to withdraw RT.
+  let p=open();p.wait(2900);assert(live(p));p.wait(150);
+  assert(dead(p),rt(p).join());assert.match(rt(p)[0],/更新延遲 · 非 RT/);assert.equal(p.$('ritLevels').css.opacity,'.62');
+  p.wait(5000);assert.match(p.$('ritInfo').textContent,/距上次更新 8 秒/);
+  p.push(rows);assert(live(p));assert.equal(p.$('ritLevels').css.opacity,'1');
+  // Pushes continue but the source clock, or the gateway verdict, does not support RT.
+  for(const lag of [3000,-300]){p=open();p.push(rows,{seen:(p.now()-lag)/1000});assert(dead(p),lag+' ms '+rt(p))}
+  for(const patch of [{status:'時效待核'},{seen:0,status:'快照 · 等待增量'},{stopped:true}]){
+    p=open();p.push(rows,patch);assert(dead(p),JSON.stringify(patch)+rt(p));p.wait(500);assert(dead(p));
+  }
+  // The feed is cleared, the stream drops, or the user stops.
+  p=open();p.push(null);assert(dead(p));p.wait(500);assert(dead(p));
+  p=open();p.push(null,{epoch:2});assert(dead(p));assert.equal(p.$('ritLevels').kids.length,0);
+  p=open();p.worker().onmessage({data:null});assert(dead(p));p.wait(500);assert(dead(p));assert.equal(p.$('ritLevels').kids.length,0);
+  p=open();p.$('ritStop').onclick();p.wait(500);assert(dead(p));assert(rt(p).every(t=>/已停止/.test(t)));assert(p.timers.every(t=>t.dead));
+}
+function others(blank){
+  // Rithmic keeps its own markup, its own five second rule and no extra timer.
+  const p=page(blank,''),rows=book(40),node=p.$('ritLevels');
+  let ops=p.push(rows,{ticks:[[1,p.now(),100000,2,'B']],cursor:1});
+  assert.equal(p.timers.length,0);assert.equal(ops.made,0);assert.equal(node.kids.length,40);
+  assert(node.html.startsWith('<button class="" data-price="100019" style="background-image:linear-gradient(to left,#a43b5155 45.45454545454545%,transparent 0)"><span class="green"></span><b>25004.75</b><span class="red">5</span><span>1</span></button>'));
+  assert.equal(node.scrollTop,20*26-VIEW/2);assert.equal(p.$('mode').textContent,'Rithmic · RT');
+  const html=node.html,at=p.now()/1000;p.wait(4000);p.push(rows,{seen:at,cursor:1});
+  assert.equal(node.html,html);assert.equal(p.$('mode').textContent,'Rithmic · 時效待核');assert.equal(node.css.opacity,'1');
+  // Even if its gateway sends MBO events, this page has no panel, no marks and its own signals.
+  p.push(rows,{cursor:1,...feed([event(1)]),signals:[[1,'冰山候選',99999,5,'B']],events:[[1,'冰山候選',99999,5,'B']]});
+  assert.match(p.$('ritSignals').html,/冰山候選/);assert.match(p.$('ritEvents').html,/冰山候選/);
+  assert(!('ritMarks' in p.context.r));assert(!p.markup.join('').includes('ritMbo'));
+  assert(!Object.keys(p.ids).some(id=>id.startsWith('ritMbo')||id==='ritCover'||TOGGLES.includes(id)));
+  assert.equal(page(blank,'NQ').context.r.ritMarks.name,'ritMarks');
+  // The one call in the shared chart is optional and comes after the bars and labels.
+  const plot=readFileSync(join(__dirname,'src/footprint.ts'),'utf8');
+  assert.equal(plot.split('ritMarks').length,2);assert(plot.includes('focusDesk.paint(c,g);\n  r.ritMarks?.(c,g);'));
+}
+const event=(id,patch={})=>({id,kind:'sweep',side:'B',ms:1_799_999_990_000+id,end:1_799_999_990_050+id,lo:100001,hi:100004,qty:120,
+  orders:1,fills:9,hidden:0,refreshes:0,priority:false,...patch});
+const ice=(id,patch={})=>event(id,{kind:'iceberg',lo:99999,hi:99999,qty:48,fills:12,hidden:30,refreshes:5,priority:true,...patch});
+const stop=(id,patch={})=>event(id,{kind:'stop',side:'A',lo:99990,hi:99998,qty:1310,orders:7,fills:22,...patch});
+const feed=(events,patch={})=>({mbo:{active:90,prints:100,events,...patch}});
+const list=p=>p.$('ritMboList').kids.map(el=>el.kids.map(k=>k.textContent).join('|'));
+const says=(p,id)=>p.$(id).textContent;
+const counts=p=>['ritIceN','ritSweepN','ritChainN'].map(id=>says(p,id));
+const trade=(p,seq=1,ms=p.now()-20000)=>({ticks:[[seq,ms,100000,2,'B']],cursor:seq});
+
+function panel(blank){
+  const p=page(blank,'NQ'),rows=book(20),markup=p.markup.join('');
+  for(const id of [...TOGGLES,'ritIceN','ritSweepN','ritChainN','ritCover','ritMboNone','ritMboList','ritMboDetail'])
+    assert.equal(markup.split('id="'+id+'"').length,2,id);
+  // A gateway without the object, then a segment without prints. Nothing is presented as a zero.
+  const legacy=[[1,'冰山候選',99999,5,'B'],[1,'吸收候選',99999,20,'B']];
+  p.push(rows,{signals:legacy,events:legacy});
+  assert.match(says(p,'ritMboNone'),/尚未收到 MBO/);assert.equal(says(p,'ritCover'),'');assert.deepEqual(counts(p),['—','—','—']);
+  assert.match(p.$('ritSignals').html,/冰山候選/);
+  p.push(rows,{...feed([],{active:0,prints:0}),signals:legacy,events:legacy});
+  assert.match(says(p,'ritMboNone'),/等待本段首筆成交/);assert.deepEqual(counts(p),['—','—','—']);
+  // The older iceberg signal leaves both lists. Other signals stay.
+  for(const id of ['ritSignals','ritEvents']){assert.doesNotMatch(p.$(id).html,/冰山候選/);assert.match(p.$(id).html,/吸收候選/)}
+
+  // No aggressor ID and no label: sweeps and stop chains are unknown, icebergs are not.
+  p.push(rows,{...trade(p),...feed([],{active:0})});
+  assert.match(says(p,'ritCover'),/未附主動 ID（0 \/ 100 筆），無法判定掃單與停損連鎖/);assert.deepEqual(counts(p),['0','—','—']);
+  p.$('ritIceOn').checked=false;p.$('ritIceOn').onchange();assert.match(says(p,'ritMboNone'),/缺主動 ID，所選事件無法判定/);
+  p.$('ritIceOn').checked=true;p.$('ritIceOn').onchange();assert.match(says(p,'ritMboNone'),/不代表市場上未發生/);
+  // ATAS labels need no aggressor ID.
+  const at={cursor:1};
+  p.push(rows,{...at,...feed([stop(2,{native:true,orders:0})],{active:0,annotated:3})});
+  assert.match(says(p,'ritCover'),/只列 ATAS 標註 · ATAS 已分類 3 筆/);assert.deepEqual(counts(p),['0','0','1']);
+  assert.deepEqual(list(p),['停損|主動賣|24999.50→24997.50|1799999990002|ATAS 標註|1,310 口']);
+  p.push(rows,{...at,...feed([],{active:2999,prints:3000})});assert.match(says(p,'ritCover'),/^主動 ID 99\.9%（2,999 \/ 3,000 筆）/);
+  assert.equal(list(p).length,0); // A short list is complete, so a withdrawn event goes.
+  p.push(rows,{...at,...feed([],{active:100})});assert.match(says(p,'ritCover'),/^成交皆附主動 ID/);
+
+  // Without a label an iceberg or a stop chain is a candidate, whatever its evidence.
+  p.push(rows,{...at,...feed([stop(5),ice(4,{side:'A'}),event(3)])});
+  assert.deepEqual(list(p),['停損連鎖候選|主動賣|24999.50→24997.50|1799999990005|跨 8 跳|1,310 口',
+    '冰山候選|被動賣|24999.75|1799999990004|補量 5 次|48 口','主動掃單|主動買|25000.25→25001.00|1799999990003|跨 3 跳|120 口']);
+  assert.deepEqual(counts(p),['1','1','1']);assert.equal(says(p,'ritMboNone'),'');
+
+  // Evidence opens on a click and follows the event. Nodes and scroll survive updates and new events.
+  const node=p.$('ritMboList'),[chain,frozen]=node.kids,detail=p.$('ritMboDetail');
+  assert.equal(detail.hidden,true);node.onclick({target:frozen.kids[2]});
+  assert.equal(detail.hidden,false);assert.equal(frozen.attrs['aria-pressed'],'true');
+  assert.match(detail.html,/冰山候選 · 被動賣.*48 口 · 12 筆.*5 次 · 有順位刷新.*推算至少 30 口.*仍屬候選/);
+  node.top=40;let ops=p.push(rows,{...at,...feed([event(6),stop(5),ice(4,{side:'A',qty:60,refreshes:6,priority:false}),event(3)])});
+  assert.equal(ops.made,1);assert.equal(ops.moved,1);assert.equal(node.scrollTop,40);
+  assert.equal(node.kids[2],frozen);assert.equal(frozen.kids[5].textContent,'60 口');assert.match(detail.html,/60 口.*未見順位刷新.*證據較弱/);
+  ops=p.push(rows,{...at,...feed([event(6),stop(5),ice(4,{side:'A',qty:60,refreshes:6,priority:false}),event(3)])});
+  assert.equal(ops.made+ops.moved,0);
+  node.onclick({target:chain.kids[0]});assert.match(detail.html,/7 筆不同 ID.*行情未標示停損委託，僅為推測/);
+  // A label that arrives later replaces the guess, and is still attributed to ATAS.
+  p.push(rows,{...at,...feed([event(6),stop(5,{native:true}),event(3)])});
+  assert.match(list(p)[1],/^停損\|主動賣.*ATAS 標註/);assert.match(detail.html,/由 ATAS 標註為停損，本頁未獨立核對/);assert.doesNotMatch(detail.html,/候選/);
+  // A brief cross in the book empties rows and events together. The events, the open evidence and the marks stay.
+  const kept=list(p);p.push([],{...at,...feed([],{active:95}),status:'買賣簿同步中'});
+  assert.deepEqual(list(p),kept);assert.equal(detail.hidden,false);assert.match(says(p,'ritCover'),/95 \/ 100/);
+  // Hiding the kind closes its evidence. The count stays.
+  p.$('ritChainOn').checked=false;p.$('ritChainOn').onchange();
+  assert.equal(list(p).length,2);assert.equal(detail.hidden,true);assert.deepEqual(counts(p),['0','2','1']);
+  // A native iceberg has no refill count. That is not zero refills.
+  p.push(rows,{...at,...feed([ice(7,{native:true,refreshes:0,fills:0}),event(3)])});node.onclick({target:node.kids[0]});
+  assert.match(detail.html,/冰山 · 被動買 · ATAS 標註.*<b>48 口<\/b>.*次數未提供 · 有順位刷新.*ATAS 回報 30 口/);
+  for(const id of TOGGLES){p.$(id).checked=false;p.$(id).onchange()}assert.match(says(p,'ritMboNone'),/均已關閉/);
+  for(const id of TOGGLES){p.$(id).checked=true;p.$(id).onchange()}
+
+  // Full lists keep earlier events for the chart, with a bound. The panel shows the newest 64.
+  const batch=from=>Array.from({length:64},(_,i)=>event(from+63-i));
+  for(let i=0;i<10;i++)p.push(rows,{...at,...feed(batch(100+i*64))});
+  assert.equal(p.read('mboShown().length'),500);assert.equal(list(p).length,64);assert.equal(node.kids[0].dataset.id,'739');
+  // A missed print, a new epoch, a dropped stream and a stop each start clean.
+  node.onclick({target:node.kids[0]});
+  const late=p.now()-5000;p.push(rows,{ticks:[[9,late,100000,2,'B']],cursor:9,...feed([event(900,{ms:late-10,end:late}),event(899)])});
+  assert.deepEqual(node.kids.map(el=>el.dataset.id),['900'],'events before the new segment');assert.equal(detail.hidden,true);
+  p.push(rows,{epoch:2,cursor:0,...feed([event(1)])});assert.equal(list(p).length,1);
+  p.push(rows,{epoch:3,cursor:0});assert.equal(list(p).length,0);assert.match(says(p,'ritMboNone'),/尚未收到 MBO/);
+  p.push(rows,{epoch:3,cursor:0,...feed([event(1)])});p.worker().onmessage({data:null});
+  assert.equal(list(p).length,0);assert.deepEqual(counts(p),['—','—','—']);
+  const q=page(blank,'NQ');q.push(rows,{...trade(q),...feed([event(1)])});q.$('ritStop').onclick();assert.equal(list(q).length,0);
+  assert.deepEqual(TOGGLES.map(id=>q.$(id).checked),[true,true,true]);
+
+  // Anything outside the contract is rejected before it is shown.
+  const ok=feed([event(1),ice(2,{native:false}),stop(3,{native:true})],{annotated:0});
+  const guard=(mbo)=>{const g=page(blank,'NQ');g.push(rows,{mbo});return true};
+  assert(guard(ok.mbo)&&guard(null));
+  for(const bad of [[],{...ok.mbo,active:101},{...ok.mbo,annotated:-1},{...ok.mbo,events:null},{...ok.mbo,events:[null]},{...ok.mbo,events:batch(1).concat(event(99))},
+    ...[{id:-1},{kind:'<b>'},{side:'N'},{end:1},{hi:1},{qty:0},{fills:1.5},{hidden:'9'},{priority:1},{native:'yes'}].map(x=>({...ok.mbo,events:[event(1,x)]})),
+    {...ok.mbo,events:[event(1),ice(1)]}])assert.throws(()=>guard(bad),/rejected/,JSON.stringify(bad).slice(0,90));
+}
+function chart(blank){
+  const p=page(blank,'NQ'),rows=book(20),{context}=p,base=1_799_999_990_000,span=5000,first=base/span;
+  p.push(rows,{...trade(p,1,base),...feed([])});
+  // Two 200 px bars, 20 px per tick, 100000 at the middle. Only the first bar has traded this range.
+  const view=(patch={})=>({compact:false,grid:1,span,edge:400,bottom:600,width:200,step:20,left:first,right:first+2,from:first,to:first+1,
+    x:m=>(m-first)*200,y:n=>300+(100000-n)*20,visible:[{m:first,high:100005,low:99995}],...patch});
+  function paint(events,g=view(),full){
+    if(events)p.push(rows,{cursor:1,...feed(events,full)});
+    const texts=[],dashes=[],points=[],fills=[],boxes=[];let path=[],dash=[];
+    context.focusDesk.state.targets=[];
+    context.ritMarks(new Proxy({},{get:(o,k)=>k in o?o[k]:({measureText:t=>({width:t.length*8}),setLineDash:v=>dash=v,beginPath:()=>path=[],
+      moveTo:(...a)=>path.push(a.map(Math.round)),lineTo:(...a)=>path.push(a.map(Math.round)),fill:()=>{if(path.length)fills.push(o.fillStyle)},roundRect:(...a)=>boxes.push(a),stroke:()=>{if(path.length){points.push(path);dashes.push(dash.join())}path=[]},
+      fillText:(t,x,y)=>texts.push([t,x,y])})[k]??(()=>{}),set:(o,k,v)=>{o[k]=v;return true}}),g);
+    return {texts,points,dashes,fills,boxes,targets:context.focusDesk.state.targets};
+  }
+  // Time and price come from the event. 2.5 s is half a bar, 100001 to 100004 spans y 290 down to 210.
+  const middle={ms:base+2500,end:base+2600},candles=view({compact:true}),dark='#0a121e';
+  let out=paint([event(1,middle)]);
+  assert.deepEqual(out.points,[[[100,290],[100,210]],[[95,210],[105,210],[100,205]]]);assert.deepEqual(out.fills,['#c1a0ff']);
+  // Footprint numbers sit mid-row, 10 px from each border, so the line shows only within 3 px of a border.
+  assert.equal(out.dashes[0],'6,14');assert.equal(paint(null,candles).dashes[0],'');
+  // The label moves just past the bar, whose top is y 190. Deep inside a bar there is only the mark.
+  assert.deepEqual(out.texts.map(t=>t[0]),['掃買 120']);assert(out.boxes[0][1]+16<190);
+  out=paint([event(1,{...middle,lo:99999,hi:100001})]);assert.equal(out.texts.length,0);assert.equal(out.targets.length,1);
+  out=paint([event(1,{...middle,side:'A',lo:99995})]);
+  assert.deepEqual(out.points[1],[[95,410],[105,410],[100,415]]);assert.deepEqual(out.texts.map(t=>t[0]),['掃賣 120']);
+  // An unlabelled stop chain is hollow with a question mark, and dashed on candles. An ATAS label makes it solid.
+  const last={...middle,lo:99995};
+  out=paint([stop(1,last)]);assert.deepEqual(out.fills,[dark]);assert.deepEqual(out.texts.map(t=>t[0]),['停賣? 1,310']);assert.equal(paint(null,candles).dashes[0],'3,3');
+  out=paint([stop(1,{...last,native:true})]);assert.deepEqual(out.fills,['#f2b569']);assert.deepEqual(out.texts.map(t=>t[0]),['停賣 1,310']);assert.equal(paint(null,candles).dashes[0],'');
+  // Icebergs run from the first to the latest fill, below a resting bid and above a resting offer.
+  const rest={ms:base+1000,end:base+2500};
+  out=paint([ice(1,{...rest,lo:99995,hi:99995})]);assert.deepEqual(out.points[0],[[40,410],[100,410]]);assert.deepEqual(out.texts.map(t=>t[0]),['冰買? 48']);assert.equal(out.dashes[0],'3,3');assert.deepEqual(out.fills,['#buy']);
+  out=paint([ice(1,{...rest,side:'A',lo:100005,hi:100005})]);assert.deepEqual(out.points[0],[[40,190],[100,190]]);assert.deepEqual(out.texts.map(t=>t[0]),['冰賣? 48']);assert.deepEqual(out.fills,['#sell']);
+  // Grouped rows use the row the footprint puts that price in. Candles use the exact price.
+  assert.equal(paint([ice(1,{...rest,lo:99999,hi:99999})],view({grid:4})).points[0][0][1],390);
+  assert.equal(paint(null,view({grid:4,compact:true})).points[0][0][1],322);
+  // Events off the visible time or price range are skipped.
+  for(const patch of [{ms:base-9000,end:base-8000},{ms:base+10000,end:base+10000},{lo:200000,hi:200001},{lo:5,hi:6}])
+    assert.equal(paint([event(1,{native:true,...patch})]).points.length,0,JSON.stringify(patch));
+
+  // Similar neighbours share one mark. A click walks through the group, then closes.
+  const same=n=>event(n,{ms:base+2500+n,end:base+2500+n,hi:100005,qty:100+n});
+  out=paint([same(3),same(2),same(1),event(4,{ms:base+3000,end:base+3000,hi:100005})]);
+  assert.equal(out.points.length,4);assert.deepEqual(out.texts.map(t=>t[0]),['掃買 120','掃買 103 +2']);
+  const group=()=>paint(null).targets.find(t=>t.l<=100&&t.r>=100&&t.t<=188&&t.b>=188),seen=[];
+  for(let i=0;i<4;i++){group().action();seen.push(context.document.getElementById('ritMboDetail').hidden?null:/(\d+) 口/.exec(p.$('ritMboDetail').html)[1])}
+  assert.deepEqual(seen,['103','102','101',null]);
+  // A stop chain and a sweep at one spot keep their prices and show both symbols. The larger label is nearer.
+  out=paint([event(2,{...middle,hi:100005}),stop(1,{...middle,side:'B',lo:100001,hi:100005})]);
+  assert.deepEqual(out.points.filter(v=>v.length===2),[[[100,290],[100,190]],[[100,290],[100,190]]]);
+  assert.deepEqual(out.points.filter(v=>v.length===3).map(v=>v[0][1]),[181,190]);
+  assert.deepEqual(out.texts.map(t=>t[0]),['停買? 1,310','掃買 120']);assert(out.texts[0][2]>out.texts[1][2]);
+  // Whatever arrives, unselected text covers no bar and no other text, and stays inside the plot.
+  let seed=7;const pick=n=>(seed=seed*16807%2147483647)%n,make=[event,ice,stop];
+  for(let round=0;round<40;round++)for(const g of [view(),candles]){
+    out=paint(Array.from({length:40},(_,i)=>{const lo=99990+pick(20),ms=base+pick(9990);
+      return make[pick(3)](40-i,{side:'AB'[pick(2)],ms,end:ms,lo,hi:lo+pick(5),qty:1+pick(3000),native:!pick(2)})}),g);
+    const all=[...out.boxes,[0,g.y(100005)-(g.compact?2:10),200,g.compact?204:220]];
+    for(const [i,[x,y,w,h]] of out.boxes.entries()){
+      assert(x>=0&&x+w<=g.edge&&y>=0&&y+h<=g.bottom);
+      for(const [a,b,c,d] of all.slice(i+1))assert(x>=a+c||x+w<=a||y>=b+d||y+h<=b,'covered text');
+    }
+  }
+  // The chosen event always has its full label, inside the plot.
+  out=paint([event(1,{...middle,lo:99999,hi:100001}),ice(2,{...rest,native:true})]);
+  assert.equal(out.texts.length,0);p.$('ritMboList').onclick({target:p.$('ritMboList').kids[0]});
+  out=paint(null);assert.deepEqual(out.texts.map(t=>t[0]),['冰山 被動買 48 · ATAS 標註']);assert(out.boxes[0][1]>330&&out.boxes[0][1]+16<600);
+
+  // The list brings an event into view only if it is outside the plot. Closing it leaves the chart alone.
+  context.fp={g:view(),step:9,centre:9};p.calls.length=0;
+  const click=i=>p.$('ritMboList').onclick({target:p.$('ritMboList').kids[i]});
+  click(1);assert.deepEqual(p.calls,['paint']);assert.equal(context.fp.step,9);
+  click(1);assert.deepEqual(p.calls,['paint','paint']);
+  p.push(rows,{cursor:1,...feed([event(9,{ms:base+20000,end:base+20000,lo:100300,hi:100301})])});p.calls.length=0;click(0);
+  assert.deepEqual(p.calls,[['right',first+5,200],'paint']);assert.equal(context.fp.step,null);assert.equal(context.fp.centre,null);
+  // A change without a print still redraws, an identical push does not.
+  const push=qty=>{p.calls.length=0;p.push(rows,{cursor:1,...feed([ice(9,{qty})])});return p.calls.includes('draw')};
+  assert.deepEqual([push(50),push(50),push(51)],[true,false,true]);
+}
+function audit(blank){
+  const p=page(blank,'NQ'),rows=book(40),base=p.now(),a={raw:[],native:[],at:base,rawSeq:0,nativeSeq:0};
+  let cursor=0,annotated=0;
+  function send(delta,ticks=[],clocks){
+    p.wait(delta);a.at=p.now();
+    const prints=ticks.map(([price,q,side])=>[++cursor,a.at-5,price,q,side]);
+    p.push(rows,{ticks:prints,clocks,cursor,...feed([],{active:cursor,prints:cursor,annotated,audit:a})});
+  }
+  const status=()=>says(p,'ritAuditStatus'),table=()=>p.$('ritAuditRows').html;
+  const select=v=>{p.$('ritAuditPair').value=v;p.$('ritAuditPair').onchange()};
+  send(0);
+  assert.match(status(),/暖機/);
+  const depth=p.read('ritAudit.decoder.depth');
+  p.context.probe={};
+  p.read('const originalTrade=ritAudit.decoder.trade,originalDepth=ritAudit.decoder.depth;ritAudit.decoder.trade=x=>{probe.trade=x;originalTrade(x)};ritAudit.decoder.depth=x=>{probe.depth=x;originalDepth(x)}');
+  for(let i=0;i<127;i++)send(1000,[[100000,1,i%2?'A':'B']]);
+  assert.equal(typeof depth,'function');
+  assert.deepEqual(Object.keys(p.context.probe.trade).sort(),['price','qty','side','ts']);
+  const d=p.context.probe.depth;
+  assert.deepEqual([d.bids.length,d.asks.length,d.bids[0][0],d.asks[0][0]],[10,10,24999.75,25000]);
+  assert(d.bids.concat(d.asks).every(r=>r.length===2));
+  select('native');assert.match(status(),/暫無 ATAS/);select('raw');
+  const ms=p.now()+995;
+  a.rawSeq=1;a.raw=[event(1,{ms,end:ms,lo:100000,hi:100008,qty:12,native:false})];
+  send(1000,[[100000,4,'B'],[100004,4,'B'],[100008,4,'B']]);
+  send(200,[[100008,1,'A']]);
+  annotated=3;a.nativeSeq=1;a.native=[event(1,{ms:ms+100,end:ms+100,lo:100000,hi:100008,qty:15,native:true})];
+  send(500);
+  for(let i=0;i<8;i++)send(1000);
+  assert.equal(p.read('ritAudit.local.size'),1);
+  assert.match(table(),/掃單<\/td><td>1<\/td><td>1<\/td><td>1<\/td><td>100.0%/);
+  assert.match(table(),/價量<\/td><td>1<\/td><td>1<\/td><td>1/);
+  for(const v of ['native','local']){
+    select(v);
+    assert.match(table(),/掃單<\/td><td>1<\/td><td>1<\/td><td>1/);
+    assert.match(table(),/價量<\/td><td>1<\/td><td>1<\/td><td>0/);
+  }
+  p.$('ritAuditCounts').checked=true;p.$('ritAuditCounts').onchange();
+  assert.match(table(),/價量<\/td><td>1<\/td><td>1<\/td><td>0<\/td><td>1<\/td><td>1/);
+  p.$('ritAuditCounts').checked=false;p.$('ritAuditCounts').onchange();
+  a.native[0].qty=12;send(1000);
+  assert.match(table(),/價量<\/td><td>1<\/td><td>1<\/td><td>1/);
+  assert.equal(p.read('ritAudit.native.size'),1);
+  // Compare both decoders from identical ticks. An unknown side separates runs.
+  const stamp=p.now()+995;
+  a.nativeSeq=2;
+  a.native=[event(2,{ms:stamp,end:stamp,lo:100000,hi:100001,qty:3,native:true})];
+  send(1000,[[100000,1,'B'],[100001,2,'B']]);
+  send(1000,[[100000,1,'B'],[100000,1,'N'],[100001,2,'B']]);
+  for(let i=0;i<8;i++)send(1000);
+  select('versions');
+  assert(table().includes('F1　舊掃單 66.7% · 新掃單 100.0% · ≥3 口 100.0%'));
+  for(const name of ['新掃單','新價量'])assert(table().includes(name+'</td><td>2</td><td>2</td><td>2'));
+  for(const name of ['舊掃單','舊價量'])assert(table().includes(name+'</td><td>1</td><td>2</td><td>1'));
+  select('raw');assert.equal(p.read('ritAudit.mbp.length'),2);
+  const us=(p.now()+995)*1000;
+  send(1000,[[100000,2,'B'],[100001,2,'B']],[[us+10,us+20],[us+750,us+30]]);
+  send(1000,[[100000,2,'B'],[100001,2,'B']],[[0,us+1000030],[0,us+1000060]]);
+  for(let i=0;i<8;i++)send(1000);
+  select('grades');
+  assert.equal(p.read('ritAudit.fixedSweeps.length'),4);
+  assert.equal(p.read('ritAudit.mbp.length'),3);
+  assert.equal(p.read('ritAudit.mbp.at(-1).spanUs'),30);
+  assert(table().includes('來源 μs 2 · 接收 μs 2'));
+  assert(table().includes('固定 1ms</td><td>4'));
+  assert(table().includes('自適應</td><td>3'));
+  assert.equal(p.read("isRitFeed({...rit.feed,clocks:[[0,123]]},'NQ')"),false);
+  a.rawSeq=3;a.raw=[ice(3,{ms:a.at,end:a.at,native:false})];send(1000);
+  assert.match(status(),/序號/);assert.equal(p.read('ritAudit'),undefined);
+  send(1000);assert.match(status(),/暖機/);
+  for(let i=0;i<120;i++)send(1000,[[100000,1,'B']]);
+  a.rawSeq=4;a.raw=[ice(4,{ms:p.now()+990,end:p.now()+990,native:false,side:'A'})];
+  send(1000,[[100000,1,'B']]);
+  assert.equal(p.read('ritAudit.local.get(4).side'),'B');
+  p.$('ritAuditClear').onclick();assert.equal(p.read('ritAudit'),undefined);
+  send(500);p.wait(3100);assert.equal(p.read('ritAudit'),undefined);
+  const h={start:1000,end:1000,kind:'sweep',side:'B',lo:1,hi:2,qty:5},match=p.read('auditMatches');
+  assert.equal(match([h,h],[h]),1);assert.equal(match([h],[h,h]),1);
+  assert.equal(match([h,{...h,hi:1}],[{...h,hi:1},{...h,lo:2}]),2);
+  assert.equal(match([h],[{...h,start:1251,end:1251}]),0);
+  assert.equal(match([h],[{...h,side:'A'}]),0);
+  console.log('PASS locally isolated MBP, independent references, delayed updates, matching, gaps and reset');
+}
+import('ts-blank-space').then(({default:blank})=>{
+  ladder(blank);expiry(blank);others(blank);panel(blank);chart(blank);audit(blank);
+  console.log('PASS: ATAS X ladder keeps rows, order, scroll and selection; RT expires without a push; MBO panel and marks; Rithmic unchanged');
+}).catch(e=>{console.error(e);process.exitCode=1});

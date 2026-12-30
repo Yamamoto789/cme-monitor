@@ -1,0 +1,939 @@
+<!doctype html>
+<html lang="zh-Hant">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; connect-src wss://demo.dxfeed.com wss://fstream.binance.com https://fapi.binance.com/fapi/v1/ https://fapi.binance.com/futures/data/openInterestHist https://data.binance.vision/data/futures/um/daily/trades/ https://data.binance.vision/data/futures/um/daily/bookDepth/BTCUSDT/">
+<title>CME Monitor · Order Flow</title>
+<style>
+:root{color-scheme:dark;--bg:#090e16;--panel:#101824;--edge:#233142;--muted:#94a9bf;--g:#43dfbf;--r:#ff8296;--gold:#ffca76;--blue:#93bfff;--mono:"SFMono-Regular",Menlo,Consolas,monospace}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:#e4edfa;font:13px -apple-system,BlinkMacSystemFont,"PingFang TC",sans-serif;font-variant-numeric:tabular-nums}main{max-width:1860px;margin:auto;padding:14px clamp(10px,1.6%,26px)}
+header,.row,.logo,nav,.spread,.tabs,.tools{display:flex;align-items:center;gap:9px;flex-wrap:wrap}header,.spread{justify-content:space-between}
+header{margin-bottom:13px}h1,h2,p{margin:0}h1{font-size:18px;letter-spacing:-.5px}h2{font-size:14px}small,.muted,footer,label{color:var(--muted);font-size:12px}.logo{gap:10px}.logo i{height:22px;display:flex;align-items:end;gap:3px}.logo b{width:5px;background:var(--g);height:65%;border-radius:1px}.logo b:nth-child(2){height:100%}.logo b:last-child{height:43%}
+.tag{border:1px solid #564829;color:var(--gold);background:#2c251a;border-radius:5px;padding:4px 8px;font-size:11px;font-weight:600}
+section,nav{background:var(--panel);border:1px solid var(--edge);border-radius:9px;overflow:hidden}
+.cards{display:grid;grid-template-columns:1.32fr repeat(6,1fr);gap:0;margin-bottom:10px;padding:12px 0}
+.cards div{padding:0 14px;border-left:1px solid var(--edge)}.cards div:first-child{border:0}
+.cards strong{display:block;margin-top:5px;font:600 clamp(16px,1.45vw,24px) var(--mono);letter-spacing:-.55px}
+nav{padding:9px 12px;gap:8px}button,select{background:#1a2738;color:#d6e0ed;border:1px solid #304156;padding:6px 9px;border-radius:5px;cursor:pointer;font:500 12px -apple-system,sans-serif}
+button:hover,select:hover{background:#273951}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--blue)}#play{background:var(--g);color:#052620;border-color:transparent;font-weight:700;width:72px}
+#time{font:600 13px var(--mono)}input{flex:1;min-width:120px;accent-color:var(--g);cursor:pointer}
+.layout{display:grid;grid-template-columns:minmax(0,1fr) clamp(350px,29%,470px);gap:10px;margin-top:10px}
+.left,.right{display:flex;gap:10px;flex-direction:column;min-width:0}
+.head,.tools{padding:10px 13px;border-bottom:1px solid var(--edge)}
+#chart{display:block;width:100%;height:345px;cursor:crosshair;touch-action:pan-y}
+.green{color:var(--g)}.red{color:var(--r)}.gold{color:var(--gold)}.blue{color:var(--blue)}
+.num,table{font-family:var(--mono);font-variant-numeric:tabular-nums}table{border-spacing:0;width:100%;text-align:center;font-size:12px;white-space:nowrap}
+th{font:500 11px -apple-system,sans-serif;color:var(--muted);padding:8px 4px;background:#0d1520;position:sticky;top:0;z-index:2}
+td{height:23px;padding:2px 4px;border-bottom:1px solid #1b2737}tr:last-child td{border:0}
+.scroll{overflow:auto;scrollbar-width:thin;scrollbar-color:#344357 transparent}
+#ladder{table-layout:fixed;min-width:690px}
+tr[data-p],tr[data-jump],tr[data-id]{cursor:pointer}tr[data-p]:hover,tr[data-jump]:hover,tr[data-id]:hover{background:#22344b}
+tr.chosen td{box-shadow:inset 0 1px #ab8045,inset 0 -1px #ab8045}
+.price{background:#192437;font-weight:600}td.current{background:var(--gold);color:#231707}
+.cell{border-right:1px solid var(--panel);position:relative}.cell span{display:inline-block;min-width:25px;text-align:right}.cell span:last-child{text-align:left}.cell em{font-style:normal;color:#768599;padding:0 3px}
+.cell .imb{font-weight:800;color:white;background:#ac4057;border-radius:3px;padding:1px 3px}.cell .green.imb{background:#077460}.cell.poc:after{content:"";position:absolute;inset:0;border:1px solid var(--gold);pointer-events:none}
+.cell.buyStack{border-right:4px solid var(--g)}.cell.sellStack{border-left:4px solid var(--r)}
+.tot td{height:26px;background:#0d1520;font-weight:600}
+.hint{font-size:11px;color:var(--muted);line-height:1.65;padding:8px 13px;border-top:1px solid var(--edge)}
+#queue{padding:12px 14px;line-height:1.7}#queue .tokens{display:flex;flex-wrap:wrap;gap:4px;margin:8px 0;max-height:86px;overflow:auto}
+.tokens button{background:#213047;padding:3px 7px;font:12px var(--mono)}.tokens button:hover,.tokens .active{border-color:var(--gold)}
+#tape td:first-child{color:#a1b1c8;font-size:11px}
+.right section:last-child,.left section:last-child{flex:1}
+footer{padding:13px 1px 2px;line-height:1.7}
+.tabs{gap:2px;background:#0a111c;border:1px solid #29374a;border-radius:6px;padding:2px}
+.tabs button{background:none;border:0;color:var(--muted);font-size:13px}.tabs .active,.tabs button:hover{background:#263850;color:#fff}
+label select{margin-left:4px;padding:4px}#status{color:var(--muted)}
+#inspect{min-height:31px;font:11px/1.5 var(--mono);color:#bed1eb}
+#dom{table-layout:fixed}.live #dom{min-width:390px}.live #dom td{font-size:11px}.live #ladder .cell span{min-width:49px}.live .cards strong{font-size:clamp(14px,1.2vw,21px)}.live #chart{height:360px}#chart.expanded{height:500px}#dom td{height:24px;padding:1px}#dom th:nth-child(3){width:21%}
+.live:not(.archived) #offline,.archived #spotNav, [hidden],.live .onlyCME,body:not(.live) .onlySpot{display:none!important}
+#flowstats{line-height:1.7;padding:9px 13px}#details{padding:0 12px 10px;line-height:1.7}
+#details .scroll{max-height:140px}
+#tapeBox,#listBox{max-height:322px}#listBox{min-height:110px}
+.duo{display:grid;grid-template-columns:1.25fr 1fr;gap:10px}.duo section{min-width:0}
+#fpwrap{max-height:520px}
+#lag{font:12px var(--mono)}
+#liveStrip{display:inline-flex;align-items:center;gap:8px;flex-wrap:wrap}
+#liveState{font-weight:600;color:var(--gold)}#liveState.green{color:var(--g)}
+#liveStrip button{font-size:12px;padding:3px 8px}#liveEdge{background:var(--g);color:#09111c}
+body:not(.monthMode) #monthNav{display:none}
+#monthNav{font-size:12px;color:var(--muted);padding:6px 10px;margin-top:5px}
+#monthDates{color:var(--ink)}#monthMore{margin-left:auto;padding:3px 9px}
+.monthPending :is(#offline,#pageNav,#dayNav,#spotNav,#dxPanel),.monthMode #coreToggle{display:none!important}
+#monthRetry{margin:12px auto;display:block}
+#pending{padding:28px;text-align:center;border:1px solid var(--edge);margin-top:10px}
+#help{max-width:min(650px,94%);background:var(--panel);color:#cddcef;padding:22px;border:1px solid #364963;border-radius:10px;line-height:1.8}dialog::backdrop{background:#020713bf}#help p{margin:12px 0}
+#help strong{color:var(--g)}.badge{background:#203449;color:#bfddfd;border-radius:4px;padding:3px 7px}
+@media(max-width:1100px){.layout{grid-template-columns:minmax(0,1fr) 340px}.duo{grid-template-columns:1fr}.cards div{padding:0 9px}.cell{font-size:11px}#ladder{min-width:570px}}
+@media(max-width:920px){.layout{display:flex;flex-direction:column}.right{display:grid;grid-template-columns:1fr 1fr;align-items:start}.cards{grid-template-columns:repeat(4,1fr);row-gap:12px}.cards div:nth-child(5){border:0}.duo{grid-template-columns:1fr 1fr}.head,.tools{padding:9px}.row,.tools{gap:6px}}
+@media(max-width:660px){main{padding:12px 8px}.cards{grid-template-columns:repeat(3,1fr)}.cards div:nth-child(4),.cards div:nth-child(7){border:0}.cards div:nth-child(5){border-left:1px solid var(--edge)}.cards div:last-child{grid-column:1/-1}.cards div:last-child strong{display:inline-block;margin:0 10px}.cards strong{font-size:15px}.right{display:flex;align-items:stretch}.duo{display:flex;flex-direction:column}nav input{order:5;flex-basis:100%}#ladder td:first-child,#ladder th:first-child{position:sticky;left:0;z-index:2}#ladder td:first-child:not(.current){background:#182335}#time{font-size:12px}#chart{height:285px}.tabs button{font-size:12px;padding:6px}header{justify-content:start}#dom td{font-size:11px}.logo{gap:6px}}
+#fpChart{display:block;width:100%;touch-action:none;cursor:crosshair;outline-offset:-2px}
+#fpPanel{background:#0b1320;container-type:inline-size}
+@container(max-width:805px){#fpInfo .fpExtra{display:none}}
+#fpInfo{display:flex;align-items:center;gap:14px;padding:7px 12px;min-height:32px;border-bottom:1px solid var(--edge);color:#acbed3;font-size:12px;white-space:nowrap;flex-wrap:wrap}
+@container(max-width:550px){#fpInfo{min-height:52px}}
+#fpInfo b{color:#e4edfa;font-weight:500}
+#fpHint{font-family:var(--mono)}
+#fpPrefs{background:#0d1520;gap:14px}
+#fpPrefs input{flex:none;min-width:0;vertical-align:middle}
+#fpPrefs label{white-space:nowrap}
+#clusterTools{gap:12px;padding-block:7px}
+#clusterTools button,#fpFit{padding:5px 8px}
+.fpKeys{font-size:12px;margin-left:auto}
+#fpStyle[aria-expanded=true],#wide[aria-pressed=true]{color:var(--blue);border-color:#5478a1}
+body.otherChart .fpOnly,.layout.wide .right{display:none}
+.layout.wide{grid-template-columns:1fr}
+
+#modes button.active[data-mode=footprint]{background:#183e40;color:#71edcf}
+@media(max-width:1200px){#fpInfo{gap:8px;font-size:11px}#clusterTools{gap:7px}.fpKeys{display:none}#fpStyle{margin-left:auto}}
+@media(max-width:660px){#fpInfo{gap:5px 9px;font-size:10px}#clusterTools{gap:6px}#fpStyle{margin-left:0}#modes{width:100%}#modes button{flex:1;white-space:nowrap}#clusterTools label{font-size:11px}#clusterTools select{margin-left:2px;padding:3px}}
+#studyToggle{color:var(--blue)}
+#studyToggle[aria-expanded=true]{background:#223853;border-color:#5478a1}
+#studyPrefs{background:#0d1520}
+#studyPrefs .tools{padding-block:6px;gap:14px}
+#studyPrefs .tools>label:first-child{width:125px;color:#e4edfa}
+#studyPrefs input{flex:none;min-width:0;vertical-align:middle;margin:0 3px 2px 0}
+#studyPrefs input[type=number]{width:76px;background:#162537;color:#e4edfa;border:1px solid #304156;border-radius:4px;font:12px var(--mono);padding:4px}
+#studyDefaults{margin-left:auto}
+#studyMatches .scroll{max-height:219px}
+#studyTabs i{font-style:normal;color:#60d7c0}
+#studyTabs button:nth-child(2) i{color:#c4a0ff}
+#studyTabs button:nth-child(3) i{color:#8fbfff}
+#studyTabs b{font:11px var(--mono);color:#a9bdd7}
+#studyList{min-width:435px}
+#studyList button{padding:2px 5px;background:transparent;border:0;color:var(--blue);font:11px var(--mono)}
+#studyList td{height:25px}
+#studyHover{color:#aebfd3}
+@media(max-width:1250px){.fpKeys{display:none}#studyToggle{margin-left:auto}#fpStyle{margin-left:0}}
+@media(max-width:660px){#studyPrefs .tools{gap:8px}#studyToggle{margin-left:0}#studyTabs button{font-size:11px}}
+#plotRow{display:flex;align-items:stretch;height:clamp(430px,calc(100vh - 420px),800px)}
+.layout.wide #plotRow{height:max(480px,calc(100vh - 270px))}
+#fpChart{min-width:0;flex:1 1 0;width:0}
+#vpCanvas{width:clamp(112px,15%,185px);height: auto;min-height:0;align-self:stretch;cursor:crosshair;touch-action:none;contain:size}
+#cvdCanvas{display:block;width:100%;height:126px;touch-action:none;cursor:crosshair}
+#fpPanel:not(.noCvd) #plotRow{height:clamp(390px,calc(100vh - 535px),800px)}
+.layout.wide #fpPanel:not(.noCvd) #plotRow{height:max(400px,calc(100vh - 405px))}
+#plotRow #fpChart,#plotRow #vpCanvas{height:100%}
+#drawTools{padding:6px 12px;gap:6px;background:#101a28}
+#drawTools button,#rangeBar button{font-size:12px;padding:5px 8px}
+#drawTools button:disabled{opacity:.45;cursor:default}
+#layerSwitch{margin-left:auto;gap:4px}
+#drawTools button[aria-pressed=true]{background:#1d3856;color:#aad3ff;border-color:#305779}
+#drawTools .tabs button.active{background:#213b4a;color:#80e6d8}
+#rangeBar{display:flex;align-items:center;justify-content:space-between;gap:5px;flex-wrap:wrap;padding:5px 12px;color:#c3b7ff;background:#231f3b;font:11px/1.6 var(--mono)}
+#rangeBar button{background:#342d50;border-color:#5d5079;color:#dfd7ff}
+@container(max-width:710px){#drawTools button{font-size:11px;padding:5px 6px}#drawTools{padding:6px}#vpCanvas{width:96px}}
+@container(max-width:500px){#drawingModes{width:100%;justify-content:space-around}#vpCanvas{width:83px}#drawTools button{padding:5px 4px}}
+#histCanvas,#compareChart{display:block;width:100%;height:114px;touch-action:none;cursor:crosshair}
+#compareChart{height:218px}
+#compareInfo,#anchorBar{font:11px var(--mono)}
+#comparePane .tools,#anchorBar{background:#121e2e;border-top:1px solid #263950;padding:6px 12px}
+#anchorBar{color:#83ddff}
+#detectOpts input,#sessions input{min-width:0;flex:none;background:#192739;border:1px solid #364960;border-radius:4px;color:#deedff;font:12px var(--mono);padding:4px;vertical-align:middle}
+#detectOpts input[type=number]{width:75px}
+#flowTabs b{font:11px var(--mono);color:#b5cae4}
+#flowPanel .scroll{max-height:220px}
+#detectList,#sessionTable{min-width:562px}
+#detectList button,#sessionTable button{background:none;border:0;color:var(--blue);font:11px var(--mono);padding:3px}
+#sessionTable button:disabled{color:var(--muted);cursor:default}
+#sessionTable td{height:29px}
+#flowTabs button{font-size:12px;padding:6px}
+#saveState{font-size:11px}
+#drawTools button{padding:5px 6px}
+@container(max-width:540px){#drawingModes{flex-wrap:wrap}#drawTools button{font-size:11px;padding:4px}}
+#archivePanel,#onlinePanel{margin-bottom:10px}
+#onlinePanel .tools{border-bottom:0}
+#onlinePanel input{flex:none;background:#0b1320;color:#e3eefc;border:1px solid #304156;border-radius:4px;padding:5px}
+#onlineToggle,#onlineGo{background:#15453e;color:#70edd3;border-color:#22665c}
+#onlineToggle[aria-expanded=true]{border-color:#70edd3}
+#onlinePanel button:disabled{opacity:.55;cursor:default}
+#onlineStatus{font-size:12px}
+#onlineStatus.error{color:#ff93a2}
+#onlinePanel .dayTools{background:#0e1622;border-top:1px solid var(--edge)}
+#dayGo{background:#15453e;color:#70edd3;border-color:#22665c}
+#dayLink{color:var(--blue);font-size:12px;text-underline-offset:3px}
+#onlinePanel .dayTools input,#dayTime{min-width:0;width:auto}
+#dayNav{margin-top:6px;gap:10px}
+#dayTime{font:12px var(--mono);border:1px solid #304156;border-radius:4px;padding:5px;color:#d6e0ed;background:#0b1320;flex:none}
+#daySeek{min-width:140px}
+#daySummary{color:var(--blue);font:12px var(--mono)}
+#onlinePanel .hint{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+#onlinePanel label{display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+#onlinePanel .tabs button:hover{color:white}
+#onlinePanel .tabs button{font-size:12px}
+@media(max-width:540px){#onlinePanel .tools label{width:100%}}
+#archiveToggle{border-color:#385979;color:#a9d2ff}
+#archiveToggle.recording,#recordBtn.recording{background:#4b2132;color:#ffacb9;border-color:#9e495d}
+#archivePanel input{flex:none;min-width:0;vertical-align:middle}
+#archivePanel input[type=datetime-local]{border-radius:4px;background:#162437;color:#e3eefc;border:1px solid #304156;padding:4px}
+#archivePanel b{color:#afcaf0}
+#archivePanel .tools{gap:12px}
+#archivePanel button:disabled,#pageNav button:disabled{opacity:.5;cursor:default}
+#daysBox{max-height:188px}
+#archiveDays{min-width:650px}
+#archiveDays td{height:31px}
+#archiveDays button{font:12px var(--mono);padding:3px 8px}
+#archiveDays .removeDay{color:#ffacb9}
+#archiveNote.error,#fillState.error{color:#ff93a2}
+#pageNav{margin-top:6px;font-size:12px}
+#loadArchive{background:#15453e;color:#70edd3}
+.archived #time{font-size:11px}
+#l2Link{color:#8acaff;font-size:12px;text-underline-offset:3px}
+#l2Open{color:#ffce80;border-color:#795534;background:#32251c}
+#l2Panel input[type=number]{width:76px;min-width:0;background:#0b1320;border:1px solid #304156;color:#dae7f9;padding:5px;border-radius:4px}
+#l2Panel label{display:flex;align-items:center;gap:5px}
+#l2Panel .scroll{max-height:252px}
+#l2Table{min-width:570px}
+#l2Table tr[data-at],#dom [data-l2],#watch [data-l2]{cursor:pointer}
+#l2Table tr[data-at]:hover,#dom [data-l2]:hover,#watch [data-l2]:hover,.l2pick{background:#22364d}
+#l2Panel .tabs b{font:11px var(--mono);color:var(--gold)}
+#l2Panel .tools{gap:12px}
+#l2Panel .head{background:#101e2e}
+#l2Panel .tabs{flex-wrap:wrap}
+#behaviorPanel .head{background:#101e2e}
+#behaviorPanel .tools{gap:12px}
+#behaviorPanel label{display:flex;gap:5px;align-items:center}
+#behaviorPanel input[type=number]{width:76px;min-width:0;border:1px solid #304156;background:#0b1320;color:#dae7f9;border-radius:4px;padding:5px}
+#scanEvents{background:#16504d;color:#acf4df;border-color:#37847b}
+#behaviorList tr[data-index]{cursor:pointer}
+#behaviorList tr[data-index]:hover,#behaviorList tr.selected{background:#21364b}
+#behaviorPanel .scroll{max-height:218px}
+#behaviorList td:last-child{text-align:left;max-width:300px;white-space:normal;font:12px/1.5 -apple-system,sans-serif;padding:5px 8px}
+#behaviorStats td{height:29px}
+#behaviorStats .dist{width:95px;min-width:95px;height:12px;position:relative;background:#0c141f}
+#behaviorStats .dist i{position:absolute;top:3px;height:6px;border-radius:2px}
+#behaviorStats .dist b{position:absolute;width:2px;height:12px;top:0;background:#f9cc7b}
+#behaviorStats .dist:before{content:"";position:absolute;left:50%;top:0;height:100%;width:1px;background:#607589}
+#behaviorPrompt{color:var(--blue)}
+#syncCanvas{display:block;width:100%;height:210px;touch-action:none;cursor:crosshair}
+#alertTools input,#research input{width:76px;min-width:0;background:#0d1622;border:1px solid #304156;border-radius:4px;color:#ddeaff;padding:4px}
+#syncHeat[aria-pressed=true]{color:#83eddb;background:#13433e;border-color:#368475}
+#pulse{background:#0c1521;gap:18px;font-size:12px}
+#pulse b{font-family:var(--mono)}
+#proTools label,#alertTools label{display:flex;align-items:center;gap:5px}
+#proTools{background:#0d1826}
+#fpPanel.withHeat #plotRow{height:clamp(315px,38vh,560px)}
+#heatSync .tools{padding:6px 10px;background:#112036}
+#heatRead{color:#a3c7ef}
+.deskOnly main{max-width:none;padding:3px}
+.deskOnly header,.deskOnly .cards{display:none}
+@media(min-width:921px){
+.right{position:sticky;top:6px;align-self:start;max-height:calc(100vh - 12px);overflow:auto;scrollbar-width:thin}
+.right section{flex:none!important}
+.right section:first-child .scroll{max-height:47vh}
+#tapeBox{max-height:26vh}
+}
+.duo{grid-template-columns:1fr}
+#research summary{padding:11px 14px;color:#a7cff5;font-weight:600;cursor:pointer;background:#142338}
+#research input[type=time]{width:110px}
+#research input[type=checkbox]{width:auto}
+#researchExamples tr[data-ms]{cursor:pointer}
+#researchExamples tr:hover{background:#233b50}
+#mboLab input{background:#0b1320;border:1px solid #304156;color:#dae7f9;padding:5px;border-radius:4px;min-width:0}
+#mboLab .tools label{display:flex;gap:6px;align-items:center}
+@media(min-width:921px){
+main{padding-block:9px}
+header{margin-bottom:8px}
+.cards{padding-block:8px;margin-bottom:7px}
+nav{padding-block:5px}
+#proTools,#clusterTools,#drawTools,#pulse,.left>section:first-child>.head{padding-block:5px}
+#fpPanel:not(.noCvd) #plotRow{height:clamp(360px,calc(100vh - 583px),800px)}
+#fpPanel.withHeat #plotRow{height:clamp(295px,calc(100vh - 660px),560px)}
+#syncCanvas{height:clamp(140px,18vh,260px)}
+.right section:first-child .scroll{max-height:39vh}
+#dom td{height:21px}
+#flowstats{padding-block:6px}
+}
+.coreOnly{display:none}
+.coreMode .coreOnly{display:flex}
+.coreMode :is(#archiveToggle,#behaviorGo,#mboGo,#saveState,#example,#busy,#cards,#pulse,#proTools,#alertTools,#clusterTools,#drawTools,#studyPrefs,#anchorBar,#rangeBar,#histCanvas,#heatSync,#comparePane,#status),
+.coreMode .left>section:first-child>.head,.coreMode .left>:not(:first-child),.coreMode .right{display:none!important}
+.coreMode .layout{grid-template-columns:minmax(0,1fr) 270px;margin-top:8px}
+.coreMode.live .layout{grid-template-columns:minmax(0,1fr)}
+.coreMode.live #mboRail{display:none}
+.coreMode main{max-width:none;padding:10px 14px}
+.coreMode nav{padding:6px 10px}
+.coreMode #fpPanel #plotRow{height:calc(100vh - 370px);min-height:342px}
+.coreMode #fpPanel.noCvd #plotRow{height:calc(100vh - 226px)}
+.coreMode #cvdCanvas{height:144px}
+.coreMode #vpCanvas{width:clamp(118px,16%,206px)}
+.coreMode #fpPanel>.hint{padding:5px 12px}
+#coreToggle{color:#b3cdf0;border-color:#3c536f;background:transparent}
+#coreBar,#corePrefs{gap:7px;padding:7px 10px}
+#coreBar{background:#111d2c}
+#coreBar strong{font:600 13px var(--mono);margin-right:4px}
+#coreBar button[aria-pressed=true],#coreBar button[aria-expanded=true]{background:#153b3a;border-color:#26685e;color:#73e7cc}
+#coreBar #zoomPair{margin-left:auto}#zoomPair{display:inline-flex;gap:3px}#zoomPair button{font:16px var(--mono);padding:4px 7px}#chartType{min-width:76px}
+#corePrefs label,#coreBar label{display:flex;gap:4px;align-items:center}
+#corePrefs{background:#0e1928;gap:14px}
+#corePrefs input{min-width:0;width:66px;background:#142338;border:1px solid #344761;border-radius:4px;color:#e2edff;padding:5px}
+#mboRail{flex-direction:column;min-width:0;height:calc(100vh - 117px);min-height:560px}
+#mboRail .head{padding:13px}
+#mboRail h2{letter-spacing:.2px}
+#mboSwitch{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;padding:10px;border-bottom:1px solid var(--edge)}
+#mboSwitch label{display:flex;flex-direction:column;align-items:center;gap:6px;position:relative;padding:8px 0 6px;border:1px solid #314057;border-radius:6px;cursor:pointer}
+#mboSwitch input{position:absolute;width:1px;min-width:0;opacity:0}
+#mboSwitch label:focus-within{outline:2px solid #90bfff}
+#mboSwitch label:has(:checked){background:color-mix(in srgb,var(--ink) 8%,transparent);border-color:color-mix(in srgb,var(--ink) 50%,transparent);color:var(--ink)}
+#mboSwitch label:not(:has(:checked)){opacity:.55;text-decoration:line-through}
+#mboSwitch b{font:600 17px var(--mono)}
+[data-kind=ice]{--ink:#70caff}[data-kind=stop]{--ink:#f2b569}[data-kind=sweep]{--ink:#c1a0ff}
+#mboEvents{flex:1;min-height:120px;overflow:auto;scrollbar-width:thin}
+#mboEvents button{display:grid;width:100%;gap:5px;grid-template-columns:auto 1fr;text-align:left;padding:10px 12px;background:none;border:0;border-bottom:1px solid var(--edge);border-radius:0;font-size:12px}
+#mboEvents button span:nth-child(even){text-align:right}
+#mboEvents button:hover{background:#182638}
+#mboEvents button[aria-pressed=true]{background:#192b40;box-shadow:inset 3px 0 var(--ink)}
+#mboEvents b,#mboEvidence b{color:var(--ink)}
+#mboEvents .num{font-size:11px}
+#mboEvidence .executionPath{max-height:77px;overflow:auto;font-size:11px;margin:6px 0;color:#deedff;border-left:2px solid var(--ink);padding-left:9px}
+#mboEvidence{max-height:48%;overflow:auto;display:block;border-top:1px solid #334765;padding:12px;line-height:1.7;color:#bfd0e4;background:#101e30;overflow-wrap:anywhere;font-size:12px}
+#mboEvidence button{margin-top:7px;width:100%}
+#moreEvents{margin:6px}
+#coreLast{font:12px var(--mono);color:var(--g)}
+@media(max-width:1050px){.coreMode .layout{grid-template-columns:minmax(0,1fr) 235px}.coreMode main{padding:8px}.coreMode #vpCanvas{width:105px}}
+@media(max-width:920px){.coreMode #mboRail{height:460px;min-height:0}.coreMode #fpPanel #plotRow{height:440px}}
+@media(max-width:560px){.coreMode #vpCanvas{width:80px}#coreBar{gap:5px}#coreBar button,#coreBar select{padding:5px}}
+.dxMode #offline,.dxMode #mboRail,.dxMode #coreToggle,.dxMode #onlineToggle,.dxMode #corePrefs .onlyCME,.hosted #coreToggle{display:none!important}
+.coreMode.dxMode #layout{grid-template-columns:minmax(0,1fr)}
+#dxPanel{gap:12px;line-height:1.6;font-size:13px}
+#dxName{color:#9dd9ff}
+#dxRetry{margin-left:auto}
+#dxMeta{color:#b8cde6}
+.hosted body{font-size:16px}
+.hosted :is(button,select,label){font-size:14px}
+.hosted #mboEvents button{font-size:14px}
+.hosted #mboEvents .num,.hosted .hint{font-size:12px}
+.hosted #mboSwitch{padding:8px 5px;gap:3px}
+.hosted #mboSwitch label{font-size:13px}
+.hosted #coreBar {gap:6px}
+.hosted #fpPanel #plotRow{height:calc(100vh - 387px)}
+.hosted .monthMode #fpPanel #plotRow{height:calc(100vh - 426px)}
+@media(max-width:1100px){.hosted #coreBar :is(select,button){padding:5px;font-size:13px}}
+body.perpDesk main{padding:6px 9px}
+.perpDesk header{margin:0 0 5px}
+.perpDesk section,.perpDesk nav{border-radius:4px}
+.perpDesk #offline,.perpDesk #monthNav{padding:4px 8px}
+.perpDesk :is(select,button),.hosted .perpDesk #coreBar :is(select,button){font-size:12px;padding:4px 6px}
+.perpDesk #monthNav,.perpDesk #layout{margin-top:4px}
+.perpDesk #monthDates{margin-left:auto}
+#derivBar{display:flex;align-items:stretch;gap:0;margin-top:4px;background:#0e1725;overflow:hidden;border:1px solid var(--edge);border-radius:4px}
+#derivBar button{background:none;border:none;border-radius:0;border-right:1px solid var(--edge);flex:1;text-align:left;padding:5px 12px;white-space:nowrap;color:#a6bad3;font-size:11px}
+#derivBar button:hover,#derivBar button[aria-pressed=true]{background:#152638}
+#derivBar button[aria-pressed=true]{box-shadow:inset 0 -2px #4bc3ff}
+#derivBar strong{font:600 15px var(--mono);margin-left:9px;color:#e2efff}
+#derivBar small{margin-left:8px;font:11px var(--mono)}
+#derivBar #mapToggle{flex:0 0 auto;color:#8bd9fd;text-align:center;min-width:75px}
+.perpDesk.splitDesk #layout{grid-template-columns:minmax(0,1.05fr) minmax(0,1fr);gap:5px}
+.perpDesk #coreBar{padding:4px 7px;gap:4px}
+.perpDesk #chartType{font-size:12px;min-width:0;margin-right:0;cursor:pointer;color:#82deff}
+.perpDesk #fpPanel #plotRow{height:calc(100dvh - 476px);min-height:285px}
+.perpDesk #fpPanel.noCvd #plotRow{height:calc(100dvh - 392px)}
+.perpDesk #cvdCanvas{height:84px}
+.perpDesk #vpCanvas{width:clamp(76px,15%,165px)}
+.perpDesk #fpInfo{font-size:11px;gap:5px 10px;min-height:24px;padding:5px 8px}
+.perpDesk #fpPanel>.hint{display:none}
+#derivChart{display:block;width:100%;height:112px;border-top:1px solid #29374a;cursor:crosshair}
+#liquidity{order:1;position:relative;min-width:0;display:flex;flex-direction:column;border-color:#2a3a50;min-height:410px}
+#liquidity .tools{padding:5px 8px;gap:6px;background:#111d2c}
+#liquidity b{font-size:13px}
+#liqMap{width:100%;height:0;flex:1;min-height:300px;cursor:crosshair;touch-action:pan-y}
+.depthKey{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;color:#9eb1c9;font:11px/16px -apple-system,sans-serif}
+.depthKey i{width:clamp(54px,6vw,96px);height:6px;background:var(--depth-ramp);border-radius:2px;box-shadow:0 0 0 1px #98aac224}
+button.depthKey{border:0;background:transparent;padding:4px 0;min-width:0}
+button.depthKey::after{content:"▾";color:#8098b5}
+button.depthKey:hover,button.depthKey:focus-visible{color:#eaf5ff}
+#heatPrefs{position:fixed;inset:0;margin:auto;width:min(342px,calc(100vw - 20px));max-height:calc(100dvh - 24px);overflow:auto;padding:16px;color:#d9e6f5;background:#0f1928;border:1px solid #354761;border-radius:10px;box-shadow:0 12px 50px #030813a8;font-size:13px}
+#heatPrefs .spread,#heatPrefs label{display:flex;align-items:center;justify-content:space-between;gap:8px}
+#heatPrefs label{min-height:36px}
+#heatPrefs .heatRamp{height:6px;margin:14px 0;background:var(--depth-ramp);border-radius:4px}
+#heatPrefs span{font:12px var(--mono);color:#93c7ff}
+#heatPrefs input{min-width:0;accent-color:#589aff;cursor:pointer}
+#heatPrefs input[type=checkbox]{width:18px;height:18px;flex:none;margin:0 0 0 auto}
+#heatPrefs input[type=range]{width:100%;height:22px;margin:0}
+#heatPrefs p{font-size:12px;line-height:1.6;color:#9bafc9;margin:10px 0 15px}
+#heatPrefs :is(button,select){min-height:32px;padding:5px 9px}
+#heatPrefs #heatDefault{color:#a9defc;background:#15314a}
+@media(min-width:1001px){#heatPrefs{margin-left:calc(25vw - 171px)}}
+#mapRead{padding:5px 9px;color:#c6d9f2;font:11px/16px var(--mono);min-height:26px;border-bottom:1px solid var(--edge);text-wrap:balance}
+#liquidity{container-type:inline-size}
+@container(max-width:560px){
+  #liquidity .tools{display:grid;grid-template-columns:auto 1fr auto;gap:5px}
+  #liquidity b{font-size:11px}
+  #liquidity #mapState{font-size:10px}
+  #liquidity #liqKey{justify-self:end;font-size:10px;gap:3px}
+  #liqKey i{width:44px}
+  #liquidity select{min-width:0;width:100%}
+  #liquidity #mapRead{font-size:10px;padding-inline:6px}
+}
+#mapState{margin-right:auto;font-size:11px}
+#liqLog{max-height:138px;overflow:auto;scrollbar-width:thin;border-top:1px solid var(--edge);padding:6px 10px;color:#a6bad3;line-height:1.65;font-size:12px}
+#liqLog div{display:flex;gap:9px;justify-content:space-between;font:12px/1.8 var(--mono)}
+#derivDetail{font-size:12px;padding:6px 10px;color:#adc3de;background:#0f1c2e;line-height:1.6}
+@media(max-width:1400px){#derivBar small{display:block;margin:3px 0 0}.perpDesk #fpPanel #plotRow{height:calc(100dvh - 503px)}}
+@media(max-width:1000px){.perpDesk.splitDesk #layout{display:flex;flex-direction:column}#liquidity{height:555px}.perpDesk #monthDates{display:none}#derivBar{display:grid;grid-template-columns:1fr 1fr}#derivBar #mapToggle{grid-column:1/-1}#derivBar button{padding:6px;white-space:normal}#derivBar strong{font-size:13px;margin-left:4px}.perpDesk #fpPanel #plotRow{height:380px}}
+
+@media(min-width:1001px){
+  body.perpDesk #liquidity{contain:size;min-height:0}
+  body.perpDesk #liqMap{min-height:0}
+  .hosted body.perpDesk #fpPanel #plotRow,body.perpDesk #fpPanel #plotRow{height:var(--plot,calc(100dvh - 453px));min-height:236px}
+  .perpDesk #derivChart{height:102px}
+  .perpDesk #cvdCanvas{height:76px}
+  .perpDesk #fpPanel>.hint{display:none}
+  .perpDesk #coreBar{min-height:38px}
+  .perpDesk #derivBar button{padding:6px 9px}
+  .perpDesk #derivBar strong{font-size:14px}
+  .perpDesk #monthNav{min-height:32px}
+  .perpDesk #coreBar #chartType{font-size:12px}
+  .perpDesk #coreBar #groupUnit{display:none}
+}
+.perpDesk #chartType{padding:4px 5px;background:#183140;border:1px solid #2a5465;border-radius:4px}
+.perpDesk #chartType::after{content:' ⇄'}
+.perpDesk #corePrefs:has(#fpStyle){gap:8px}
+.perpDesk #coreBar #fullDesk{margin-left:auto}
+.perpDesk #mapState{white-space:nowrap}
+#liqLog div{flex-wrap:wrap}
+/* IDENTIFY STYLES */
+/* TERMINAL STYLES */
+</style>
+<main>
+<div id="terminalBar" hidden>
+  <div id="instrument"><span class="brandMark" title="CME Monitor" aria-label="CME Monitor"><i></i><i></i><i></i></span></div>
+  <div id="terminalActions">
+    <button id="reviewButton" popovertarget="reviewMenu" aria-label="回放控制"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 7a7 7 0 1 1 0 6M4 3v4h4M10 6v4l3 2"/></svg>回放</button>
+    <button id="feedButton" popovertarget="feedMenu" aria-label="行情與資料工具">資料<span class="chevron"></span></button>
+    <button id="sideButton" aria-expanded="true" aria-controls="scanPanel" aria-label="收合右側面板" title="收合右側面板"><svg viewBox="0 0 20 20" aria-hidden="true"><rect x="2" y="3" width="16" height="14" rx="2"/><path d="M12 3v14"/><path class="sideFill" d="M14 5h2v10h-2z"/></svg></button>
+  </div>
+</div>
+<div class="terminalMenu" id="reviewMenu" popover><strong>行情回放 <small>UTC</small></strong></div>
+<div class="terminalMenu" id="feedMenu" popover><strong>Binance 永續合約</strong><small>近 30 日及即時行情 · 聚合成交，無 MBO</small><div id="dataActions"></div></div>
+<div class="terminalMenu" id="drawMenu" popover>
+<strong>繪圖工具 <small>拖曳設定起點與終點</small></strong>
+<div id="drawChoices">
+<button data-tool="pan">✥　游標</button><button data-tool="line">─　水平線</button>
+<button data-tool="segment">╱　直線段</button><button data-tool="ray">↗　射線</button>
+<button data-tool="infinite">⤢　延伸直線</button><button data-tool="box">▭　矩形</button>
+<button data-tool="ruler">↔　量尺</button><button data-tool="range">▥　FRVP</button>
+</div><small>點選標記可拖動或刪除，Esc 取消</small>
+<div id="drawActions"><button id="drawUndo">復原</button><button id="drawDelete">刪除選取</button><button id="drawClear">移除 FRVP</button></div>
+</div>
+<div class="terminalMenu" id="auditMenu" popover><strong>歷史驗證</strong><button id="signalAudit">15m 訊號驗證</button><button id="jointOpen">聯合識別驗證</button></div>
+<header>
+<div class="logo"><i><b></b><b></b><b></b></i><h1>CME Monitor</h1><span id="coreLast" class="coreOnly"></span></div>
+<div class="row"><small id="saveState" role="status">本機工作區</small><select id="source" aria-label="資料來源"><option value="cme">ESZ5 · Databento 歷史 MBO</option><option value="continuous">BTCUSDT 永續 · Binance 30 日＋串流</option><option value="month">BTCUSDT 永續 · Binance 歷史</option><optgroup label="dxFeed · 直接連線測試">
+<option value="dx:es">ES · dxFeed</option><option value="dx:nq">NQ · dxFeed</option><option value="dx:gc">GC · dxFeed</option>
+<option value="dx:spy">SPY · dxFeed 延遲逐筆</option><option value="dx:aapl">AAPL · dxFeed 延遲逐筆</option></optgroup><option value="btc">BTCUSDT 永續 · Binance 深度</option><option value="saved" id="savedSource" disabled hidden>本機回放</option><optgroup label="CME 即時逐單 · 尚未開通"><option disabled value="rt-rithmic">ES／NQ · Rithmic MBO · 暫時未接入數據</option><option disabled value="rt-dxfeed">ES／NQ · dxFeed MBO · 暫時未接入數據</option></optgroup></select><span class="tag" id="mode" role="status">暫時未接入數據</span><button id="openContract" title="載入 ES、NQ 或 GC 的同一合約多日 Databento CSV / CSV.GZ">匯入 MBO</button><input type="file" id="contractInput" multiple accept=".csv,.gz" hidden><button id="onlineToggle" aria-expanded="false" aria-controls="onlinePanel">歷史逐筆</button><button class="onlyCME" id="mboGo">逐單分析</button><button id="behaviorGo" aria-controls="behaviorPanel">事件回測</button><button id="archiveToggle" aria-expanded="false">行情庫</button><button id="helpBtn">讀圖說明</button><button id="coreToggle">更多工具</button></div>
+</header>
+<nav id="dxPanel" hidden><b id="dxName"></b><strong id="dxState" role="status"></strong><span class="num" id="dxSummary"></span><small id="dxMeta"></small>
+<button id="dxRetry">重新連線</button><button id="dxStop">停止接收</button></nav>
+<div id="contractNote" class="hint" role="status" hidden></div>
+<section id="onlinePanel" hidden>
+<div class="tools"><b>Binance USDⓈ-M 永續</b><select aria-label="歷史逐筆商品" id="onlineSymbol"><option>BTCUSDT</option><option>ETHUSDT</option></select>
+<div class="tabs" id="onlineRecent"><button data-min="5">近 5 分</button><button data-min="15">近 15 分</button><button data-min="60">近 1 小時</button></div>
+<label>起 UTC<input id="onlineFrom" type="datetime-local" step="1"></label>
+<label>迄 UTC<input id="onlineTo" type="datetime-local" step="1"></label>
+<button id="onlineGo">載入聚合成交</button><button id="onlineCancel" hidden>取消</button></div>
+<div class="tools dayTools"><b>完整交易日</b><label>UTC <input id="dayDate" type="date" min="2019-09-08"></label>
+<button id="dayGo">載入整日</button><button id="daySample" title="ETHUSDT · 2025-09-01 UTC">ETH 範例日</button>
+<button id="dayOpen">開啟日檔</button><input type="file" hidden id="dayFile" accept=".zip,.csv">
+<button id="depthOpen">加入 25 檔深度</button><input type="file" hidden id="depthFile" accept=".gz,.csv">
+<a id="dayLink" target="_blank" rel="noreferrer noopener" hidden>下載 25 檔 ↗</a>
+<button id="l2Open">加入 L2 增量</button><input type="file" id="l2File" accept=".csv,.gz" hidden>
+<a id="l2Link" target="_blank" rel="noreferrer noopener" hidden>下載 L2 增量 ↗</a><small id="dayDepthHint"></small></div>
+<div class="hint"><span id="onlineStatus" role="status">短區間最多 1 小時、10 萬組聚合成交。看全天請選「載入整日」。</span>
+<span>只在分頁記憶體回放 · 不寫入行情庫</span></div></section>
+<section id="archivePanel" hidden>
+<div class="head spread"><h2>本機行情庫　<small>Binance USDⓈ-M 永續 · UTC</small></h2><small id="diskState"></small><button id="refreshArchive">重新整理</button></div>
+<div hidden><b>macOS 背景</b><input type="file" id="agentFile" accept=".cmerec" hidden multiple>
+<button id="importAgent">匯入背景錄製</button><small>先執行「匯出背景錄製.command」取得最近一小時的 .cmerec。背景服務由專案內的開始、停止指令控制。</small></div>
+<div class="tools"><b>分頁錄製</b><label><input type="checkbox" id="recBTC" checked> BTCUSDT</label><label><input type="checkbox" id="recETH"> ETHUSDT</label>
+<button id="recordBtn">開始錄製</button><small id="recState">保持頁面開啟 · 不影響背景服務</small></div>
+<div class="tools"><b>回補</b><select aria-label="回補商品" id="fillSymbol"><option>BTCUSDT</option><option>ETHUSDT</option></select>
+<button id="sampleDay">跨日範例</button><button id="fillRecent">最近 1,000 筆</button><input id="zipInput" hidden type="file" accept=".zip,.csv" multiple>
+<button id="importDaily">匯入逐筆 ZIP / CSV</button><button id="cancelImport" hidden>取消匯入</button>
+<small id="fillState">原始 trades 日檔 · 重複成交 ID 自動去重</small></div>
+<div class="scroll" id="daysBox"><table id="archiveDays"></table></div>
+<div class="tools"><b>回放</b><select aria-label="回放商品" id="archiveSymbol"><option>BTCUSDT</option><option>ETHUSDT</option></select>
+<label>起 <input id="archiveStart" type="datetime-local" step="1"></label><label>迄 <input id="archiveEnd" type="datetime-local" step="1"></label>
+<button id="loadArchive">載入區間</button></div>
+<div class="hint" id="archiveNote" role="status">點選商品日期填入範圍，可跨日。起點包含、終點不含。成交回補不含深度。交易所日期檔下載工具見說明。</div></section>
+<section class="cards" id="cards"></section>
+<nav id="offline"><button id="play">▶ 播放</button><button id="back">−1 分</button><button id="next">+1 分</button>
+<select id="speed" aria-label="回放速度"><option>1×</option><option>5×</option><option selected>20×</option><option>60×</option><option>120×</option><option>3600×</option><option>86400×</option></select>
+<input type="range" min="0" step="1" id="pos" aria-label="回放時間"><span id="time"></span><button class="onlyCME" id="busy">成交高峰</button><button class="onlyCME" id="example">追蹤 119 口</button><small id="contractDate" class="onlyCME">2025-09-22 UTC</small></nav>
+<nav id="monthNav"><span id="liveStrip" hidden><span id="liveState" role="status"></span><button id="liveEdge" hidden>回到即時</button><button id="liveToggle">停止接收</button></span><b id="monthDates"></b><span id="monthState" role="status"></span><button id="monthMore" hidden>載入可視逐筆</button></nav>
+<nav id="dayNav" hidden><b id="daySummary"></b><button id="dayFirst">日初</button>
+<input id="daySeek" type="range" min="0" max="86399999" step="1" aria-label="整日定位 UTC">
+<button id="dayLast">日末</button><input id="dayTime" type="time" step="1" aria-label="跳至 UTC 時間">
+<select id="daySelect" aria-label="整日分段"></select></nav>
+<nav id="pageNav" hidden><button hidden id="onlineEarlier">← 載入更早</button><button hidden id="onlineLater">下一時段 →</button><button id="prevPage">上一段</button><span id="pageState" class="num"></span><button id="nextPage">下一段</button><small id="snapshotState"></small><button id="exitArchive">返回 ES</button></nav>
+<nav class="onlySpot" id="spotNav"><span id="feed"></span><span id="lag"></span><small>永續聚合成交 · 足跡與深度按 1 USDT 分組 · 數量為 mBTC</small><button id="reconnect">重新連線</button><button id="disconnect">停止接收</button></nav>
+<div id="pending" role="status" hidden></div><button id="monthRetry" hidden>重試最近 30 日</button>
+<div id="derivBar" hidden>
+<button id="oiTab" aria-pressed="true" title="未平倉量與變化圖">OI 未平倉量 <strong id="oiNow">—</strong><small id="oiAt"></small></button>
+<button id="deltaTab" aria-pressed="false" title="最近兩個已公布的 5 分鐘快照之差">ΔOI · 5m <strong id="oiChange">—</strong><small id="oiPeriod"></small></button>
+<button id="fundTab" aria-pressed="false" title="歷次結算費率">資金費率 <strong id="fundNow">—</strong><small id="fundDue"></small></button>
+<button id="liquidTab" aria-expanded="false" title="本次接收的強平快照明細">強平快照 <strong id="liqSum">—</strong><small id="liqAt"></small></button>
+<button id="pastTab" aria-pressed="false" title="在下方查看 Binance 歷史分區掛量">歷史掛單</button>
+<button id="mapToggle" aria-pressed="true">雙圖</button></div>
+<div id="derivDetail" hidden></div><div id="liqLog" hidden></div>
+<div id="pastControls" hidden>
+<b>BTCUSDT · 分區掛量</b><select id="pastBand" aria-label="距中間價百分比"><option>0.2%</option><option>1%</option><option>2%</option><option>3%</option><option>4%</option><option>5%</option></select>
+<button id="lastDepth">前往最近快照</button><button id="retryDepth" hidden>重試</button><span id="pastStatus"></span>
+</div>
+<dialog id="jointDialog">
+<form method="dialog" class="scanHead">BTCUSDT 永續 · 15m 聯合驗證<button>關閉</button></form>
+<p id="jointRange"></p>
+<div class="jointFilters"><select id="jointDir" aria-label="方向"><option value="0">雙向</option><option value="1">偏多 ↑</option><option value="-1">偏空 ↓</option></select>
+<select id="jointSpacing" aria-label="重疊處理"><option value="all">全部事件</option><option value="separate">排除重疊</option></select>
+<button id="jointDepth">載入歷史掛量</button><span id="jointStatus"></span></div>
+<div id="jointSummary"></div>
+<section id="sequenceAudit">
+<div class="scanHead"><b>訂單流型態 · 15m</b><button id="sequenceExport" disabled>匯出型態 CSV</button></div>
+<div id="sequenceResults"></div>
+<details><summary>如何區分吸收、突破和假突破？</summary>
+以昨日、前 8 小時、前 2 小時高低點為準，每側依序取第一個觸及的價位。開盤已越過該價位超過 1 bp 就略過。上下 5 bp 內算觸價，穿越至少 1 bp 才算越界。先找首次穿越的分鐘，未穿越時用首次觸價的分鐘。<br>
+<b>疑似吸收</b>　進攻方在區內的成交量佔比至少 55%，未越界，同價防守掛量至少兩次減少後在下一秒補回。觸價後有更晚的分鐘收回內側，15m 收盤也守住。若區內進攻量達前兩小時每分鐘同向均量，且後半成交量帶來的新推進不超過前半的一半，另標「疑似放量吸收」。<br>
+<b>突破回測</b>　進攻方成交量佔比至少 55%，防守掛量至少兩秒減少。1m 收在界外後，之後另一分鐘回測關鍵位仍收在界外。其間沒有收回內側，15m 收盤仍在界外。<br>
+<b>假突破</b>　穿越後的三分鐘內，至少有一根 1m 收回內側且反向主動成交佔該分鐘的 55% 以上。15m 收盤仍在內側。以上收盤判斷均須距關鍵位至少 1 bp。<br>
+每秒取最後一張十檔快照。掛量變化不能證明特定委託成交或撤單。三種型態都在 15m 收盤後確認，箭頭表示觀察方向。「型態＋聯合確認」還要等下一根收盤，方向與原聯合訊號相同才標記。「刺穿收回」只看 K 線。上方方向和排除重疊選項分別套用於每種型態，匯出包含所有觸價。</details>
+<details><summary>歷史抽查 · 635 次觸價，248 次辨識出型態</summary>
+2026 年每月首日 UTC，Binance BTCUSDT 永續，採用官方 K 線和 Tardis 逐筆成交、逐價快照。339 次未確認、48 次資料不足。只計當日能追蹤滿 45 分鐘的事件，疑似吸收 35/68 同向，突破回測 24/53，假突破 47/113。事件可能重疊，未扣成本。這組抽查不隨上方選項改變。</details>
+</section>
+<section id="domAudit">
+<div class="scanHead"><b>Smart DOM · 本頁觀測</b><button id="domExport" title="匯出所選方向的全部聯合事件，含重疊與缺值" disabled>匯出 DOM CSV</button></div>
+<div id="domPreview"></div><div id="jointDOM"></div>
+<div id="levelAudit"><b>支撐與壓力 · 本頁觀測</b><div id="levelReport"></div>
+<details><summary>如何判斷「守住支撐」和「遇壓回落」？</summary>
+偏多看低點，偏空看高點。只用訊號出現前已知的價位。同一根 15m K 線若碰到多個價位，依序選昨日、前 8 小時、前 2 小時的高低點，只算一次。<br>
+檢查這根 K 線第一次進入價位上下 0.05% 的那一分鐘，只計範圍內的成交及每秒最後一張十檔快照。須有完整 60 秒快照、至少 3 秒的買賣中間價落在範圍內，且當分鐘成交量和主買量與官方相符。<br>
+若收盤價比低點高至少 0.01%，且主動賣出或買方掛量佔比達 55%，就視為支撐守住。高點則反過來判斷。這只能提示可能出現吸收，無法辨識個別委託。下一根 K 線還要符合原聯合條件。選「價位反應＋DOM」時，再要求確認 K 線的最後一分鐘通過 DOM。<br>
+下方歷史抽查獨立計算。本頁比較只用兩種資料都完整的觸價事件，排除重疊時先篩選共同樣本。</details>
+<details><summary>歷史抽查 · 兩者皆符合的 20 筆有 10 筆同向</summary>
+2026 年每月首日，BTCUSDT 永續 15m，吸收門檻 12%。75 筆中有 2 筆沒有觸價，8 筆在價位附近的掛單樣本不足，3 筆成交量不符。其餘 62 筆按確認收盤後 45 分鐘的走勢比較。<br>
+原有聯合訊號有 32/62 筆同向。加上 DOM 為 17/32，加上價位反應為 18/40，兩者皆符合為 10/20。最後一組均值 +9.73 bp，中位數 −3.35 bp，未扣交易成本。資料取自 Binance K 線和 Tardis 逐筆成交、逐價快照。小樣本看不出穩定改善。</details></div>
+<details><summary>十檔判定規則</summary>
+取每根 15m 確認 K 線收盤前 60 秒、買賣各前十檔。偏多看買方增掛、賣方減掛、買方持續掛量、主買消耗賣單，偏空相反。單項佔比達 55% 算一票。至少兩票，且包含持續或消耗，才標為 DOM 聯合。<br>
+「持續」為掛單連續可見滿 3 秒後，累計的掛量 × 時間。掛量減少時，先扣除同秒同價的對向主動成交，扣除部分估為「消耗」，其餘為「減掛」，無法確認是否撤單，也無法辨識單筆委託。預覽箭頭指向較強的一方，≈ 表示未達門檻。<br>
+最後一分鐘的成交量與主買量須和官方 1m 相符。若 15m 聚合成交與官方收盤資料不符，改用官方 K 線，缺少的逐價資料留空。這裡只比較十檔資料完整的聯合事件，包含今日，並套用上方的方向與重疊篩選。先從對照組排除重疊，再看其中通過 DOM 的事件，滿 45 分鐘後核對收盤。重新載入頁面會清空，不以歷史分區掛量補值。</details>
+<details><summary>歷史抽查 · 12 個交易日，未見穩定改善</summary>
+2026 年每月 1 日 UTC，Binance BTCUSDT 永續 15m，吸收門檻 12%。每個交易日以前一天資料暖機，只看當日形成且可評估的事件。Tardis 逐價快照取前十檔，75 筆末分鐘成交均與 Binance 核對相符。<br>
+原聯合 41/75 同向（54.7%），45 分鐘均值 +5.76 bp。加入 DOM 後 20/36 同向（55.6%），均值 +6.90 bp。先排除重疊則為 36/68 與 18/34，同為 52.9%。未扣成本。若另排除整根 15m 成交不符的 3 筆，則為 41/72 與 20/35。<br>
+每 100 ms 取最後一張快照，起點分別平移 0、20、40、60、80 ms，同向率介於 51.5% 至 63.6%。這是固定樣本的取樣敏感度測試，和即時聚合推送有差異。</details>
+</section>
+<div id="jointPeriod"><button data-period="late" aria-pressed="true">後段</button><button data-period="early" aria-pressed="false">前段</button></div>
+<div class="jointTable" data-period="late"><table><thead><tr><th>篩選條件</th><th colspan="3">前段 · 約 ⅔</th><th colspan="3">後段 · 約 ⅓</th></tr><tr><th>同向 / 總數</th><th>筆數</th><th>同向率</th><th>均值 bp</th><th>筆數</th><th>同向率</th><th>均值 bp</th></tr></thead><tbody id="jointResults"></tbody></table></div>
+<p><span class="jointCaution">橙色表示少於 30 筆。</span>統一從原訊號下一根 15m 收盤起算，看 45 分鐘後的方向與平均變動。1 bp = 0.01%。平盤不算同向。未扣成本，樣本少或均值為正，都不能證明有交易優勢。</p>
+<details><summary>聯合訊號與對照組的判定方式</summary>
+<p>同一根 K 線上同向的假突破、背離、吸收候選合併計算，方向衝突則排除。下一根收盤須往訊號方向移動，且至少符合以下一項，才算聯合。</p>
+<ol><li>同向原訊號至少兩種。</li><li>原訊號 K 線測試昨日或前 8 小時高低點（容許 5 bp），並收回該價位內側。</li><li>確認 K 線的同向 Delta 至少佔成交量 10%。</li></ol>
+<p>OI 比較確認收盤前 5 與 20 分鐘的快照。掛量取原訊號 K 線期間 ±0.2% 的買賣累積深度，至少 24 次快照，同向一側佔比須達 55%。兩者各自與有資料的聯合樣本比較。歷史掛量僅供事後核對，尚未發布的不補值，也不影響主圖即時標記。</p>
+<p>前 32 根用來建立高低點，首日沒有昨日高低點。跨越前後段的事件不計。選「排除重疊」時，每列、每段各自保留最早的事件，45 分鐘內不重複。後段只是按時間切分，並非未來實盤。CSV 包含所有可評估事件與篩選欄位。</p></details>
+<button id="jointExport">匯出全部事件 CSV</button></dialog>
+<dialog id="signalDialog">
+<form method="dialog" class="scanHead">BTCUSDT 永續 · 15m 訊號驗證<button>關閉</button></form>
+<p id="checkRange"></p>
+<table><thead><tr><th>訊號方向</th><th>符合 / 全部</th><th>符合率</th><th>基準</th><th>均值 bp</th></tr></thead><tbody id="checkResults"></tbody></table>
+<p>↑ 為偏多，↓ 為偏空。比較訊號收盤與 45 分鐘後收盤，平盤不算符合。基準為同期所有可比較的 15m K 線中，往該方向變動的比例。</p>
+<p>只用圖表截止時間之前的完整 UTC 日，最多 30 日。均值為按訊號方向換算的價格變動，1 bp = 0.01%。事件可能重疊，未扣交易成本。這是樣本內統計，不能證明真有吸收，也不保證未來表現。</p>
+<button id="signalCSV">匯出逐筆驗證 CSV</button>
+</dialog>
+<div id="scanTools" hidden>
+<label>觸及範圍 ± <input id="scanBps" type="number" min="1" max="100" step="1" value="3"> bp</label>
+<label>大單成交 ≥ <input id="scanSize" type="number" min="0.01" step="any" value="5"> BTC</label>
+<label>掛單牆 ≥ <input id="scanWall" type="number" min="0.01" step="any" value="10"> BTC</label>
+<label>吸收候選 |Δ| ≥ <input id="scanDelta" type="number" min="1" max="100" value="12"> %</label>
+<button id="scanReset">重設</button></div>
+<form id="levelEntry" hidden><label>自訂價位 <input id="customPrice" required type="number" min="0.1" max="10000000" step="0.1" placeholder="USDT"></label><button>加入</button><button type="button" id="dropCustom">清除自訂</button></form>
+<div class="layout" id="layout">
+<aside id="scanRail" hidden aria-label="主圖圖層"></aside>
+<aside id="scanPanel" hidden>
+<div id="mobilePanelBar">
+  <button id="flowTab" aria-controls="mbpInspector" aria-pressed="false">訂單流</button>
+  <button id="mobileLevels" aria-controls="levelPanel" aria-pressed="true">價位與事件</button>
+  <button id="mobileBook" aria-controls="nearBook" aria-pressed="false">盤口</button>
+  <button id="mobileDismiss" aria-label="收合面板">收合 ⌄</button>
+</div>
+<section id="mbpInspector" hidden>
+<div class="flowHeader"><b>訂單流候選</b><span>Binance · MBP</span></div>
+<div id="flowFilters" aria-label="顯示候選事件">
+<button data-flow="iceberg" aria-pressed="true">冰山 <b>0</b></button>
+<button data-flow="sweep" aria-pressed="true">掃單 <b>0</b></button>
+<button data-flow="stop" aria-pressed="true">停損 <b>0</b></button>
+</div>
+<div id="flowScope"></div><div id="flowEvidence"></div>
+<details id="flowGuide"><summary>判讀方式與資料限制</summary>
+掃單優先看同一毫秒內連續掃過至少三個價格的成交，也會標出 60 毫秒內跨至少四價的大額成交。同方向提示後冷卻一秒，期間若出現至少三倍且達近期大額門檻的掃單，可追加提示一次。<br>
+同價成交量達觀察期間最大掛量的兩倍，並至少回補兩輪，才可能列為疑似冰山。停損連鎖看突破後多波成交加速。門檻會隨近期成交調整。<br>
+Binance 公開深度按價位彙總，沒有委託 ID，無法證明隱藏量、單一掃單或停損指令。冰山只看本頁收到的連續深度。歷史僅分析已載入的成交，單靠 K 線不產生訊號。可放大圖表或從「資料」補逐筆。已分析段數包含未收盤的區段。整日檔會優先分析目前視窗末端的六小時，往前平移可檢查更早的時段。歷史區段會沿用已核對的前一分鐘成交，缺資料時會重新累積基準。<br>
+數量為主動成交 BTC。圖標避開重疊，從可視區內最近 300 筆候選篩選，清單顯示最近 60 筆，點選可定位。顏色按類型區分，不代表買賣方向。</details>
+<div id="flowRange"></div><div id="flowRows"></div>
+</section>
+<section id="levelPanel">
+<div class="scanHead"><span>關鍵價位</span><button id="holdLevel" aria-pressed="false">固定</button></div>
+<select id="levelList" aria-label="選取關鍵價位"></select>
+<div id="levelStats"></div>
+<details id="levelHistory"><summary>歷史反應 <small id="levelSample"></small></summary><div id="historyRows"></div></details>
+<div class="scanHead" id="eventHeading"><span>事件</span><small id="eventPeriod"></small>
+<select id="jointMode" aria-label="15m 聯合訊號顯示"><option value="all">聯合＋一般</option><optgroup label="訂單流型態 · 15m"><option value="sequence">三種型態</option><option value="absorption">只看疑似吸收</option><option value="breakout">只看突破回測</option><option value="false_break">只看假突破</option><option value="sequence_joint">型態＋聯合確認</option></optgroup><option value="only">只看聯合</option><option value="dom">只看 DOM 聯合</option><option value="level">只看價位反應</option><option value="both">價位反應＋DOM</option><option value="off">只看一般</option></select>
+<button id="auditButton" popovertarget="auditMenu">驗證<span class="chevron"></span></button></div>
+<div id="sequenceTabs" aria-label="訂單流型態"><button data-kind="absorption">疑似吸收</button><button data-kind="breakout">突破回測</button><button data-kind="false_break">假突破</button></div>
+<div id="foundEvents" aria-live="off"></div>
+</section>
+<section id="nearBook"><div class="scanHead"><button id="domLaunch" aria-expanded="false" aria-controls="domPanel">Smart DOM ↗</button><small id="bookSpread"></small></div>
+<div id="nearRows"></div></section>
+<section id="domPanel" hidden>
+<div class="scanHead"><button id="domBack">← 關鍵價位</button><span>Smart DOM · BTC</span><button id="domAccess">未校驗 · 10 檔</button></div>
+<div id="domConfig">
+<label>每側<select id="domCount"><option value="10">10 檔</option><option disabled value="20">20 檔</option><option disabled value="50">50 檔</option><option disabled value="100">100 檔</option></select></label>
+<label>每格<select id="domGroup"><option>0.1</option><option>0.5</option><option>1</option><option>2</option><option>5</option><option>10</option></select></label>
+<label>大額 ≥<input id="domLarge" type="number" min="0.001" step="any" value="10" aria-label="大額掛單門檻（BTC）"></label>
+<button id="domRecenter">置中</button>
+</div>
+<div class="scanHead"><small id="domClock"></small><small id="domTotals"></small></div>
+<div id="domBalance"></div>
+<div id="ladderWrap">
+<div class="domLine domTitle"><span>持續</span><span>增 5s</span><span>減 5s</span><span>買掛</span><b>USDT</b><span>賣掛</span><span>主賣</span><span>主買</span><span>Δ</span></div>
+<div id="domRows" aria-label="買賣掛單價梯"></div></div>
+<div id="domFlowNow"></div><div id="levelWatch"></div>
+<div id="domHint"></div>
+<div id="domFoot"><span id="domTape"></span><button id="domZero">歸零</button></div>
+</section></aside>
+<dialog id="domInfo"><form method="dialog" class="scanHead">Smart DOM · 本機校驗<button>關閉</button></form>
+<p>公開版每側顯示 10 檔原始報價，先取檔位再按每格合併，合併後列數會變少。每格單位為 USDT。主圖熱度仍使用公開深度。</p>
+<p>使用本機專案的「開啟 Smart DOM.command」，在終端機輸入 Binance 唯讀 API Key（輸入時不顯示），通過後可選每側 20、50 或 100 檔。Key 只會直接送往 Binance 校驗行情讀取權，網頁不接收金鑰。不需要 API Secret，請勿使用具交易或提現權限的 Key。</p>
+<p>增減為 5 秒內的可見掛量變動，減量可能包含成交。持續時間取格內可見最久的價位，無法辨識個別委託。主買與主賣從本次連線或歸零後開始累計，Δ 為主買減主賣。切換檔數或資料中斷後，會重新計算掛量變動與持續時間。</p>
+<p>這裡一律顯示即時盤口，回看歷史時也一樣。點價位只會在主圖固定該價位，不會下單。</p></dialog>
+<section id="liquidity" hidden>
+<div class="tools"><b>BTCUSDT　熱圖</b><button id="mapBack">‹ 主圖</button><span id="mapState"></span>
+<button popovertarget="heatPrefs" id="liqKey" class="depthKey" title="熱圖調校 · 顏色表示掛量" aria-label="熱圖調校">掛量低<i aria-hidden="true"></i>高</button>
+<select id="mapSpan" aria-label="熱圖時間範圍"><option value="60000">1 分</option><option value="300000" selected>5 分</option><option value="600000">10 分</option><option value="900000">15 分</option><option value="1800000">30 分</option><option value="3600000">1 小時</option></select>
+<select id="mapRange" aria-label="熱圖價格範圍"><option value="1">±1</option><option value="2">±2</option><option value="5">±5</option><option value="10">±10</option><option value="20">±20</option><option value="50" selected>±50</option><option value="100">±100</option></select>
+<select id="mapMin" aria-label="成交氣泡門檻"><option value="0">全部成交</option><option value="0.1">≥ 0.1 BTC</option><option value="1">≥ 1 BTC</option><option value="10">≥ 10 BTC</option></select></div>
+<div id="heatNav"><select id="historyHour" aria-label="歷史時段" hidden><option value="0">最新</option></select><span id="depthStatus"></span><button id="heatOut" aria-label="縮小熱圖價格範圍的顯示比例">−</button><button id="heatIn" aria-label="放大熱圖價格">＋</button><button id="heatReset">重設</button></div>
+<div id="mapRead"></div><canvas id="liqMap" title="滾輪或拖曳右側價格軸縮放，Shift 滾輪調時間。雙指上下調價格、左右調時間。" aria-label="即時掛單量熱圖、成交氣泡、強平標記和右側深度分佈"></canvas></section>
+<div class="left">
+<section>
+<div id="coreBar" class="tools coreOnly"><button id="ladderToggle" aria-pressed="false" aria-controls="ladderChart" title="右側即時買賣盤 · 點選價位可標記主圖">DOM</button><strong id="chartType">Footprint</strong><span id="scanTrend" hidden></span><span id="coreControls" style="display:contents"></span><button id="drawButton" popovertarget="drawMenu">繪圖 ▾</button><button id="coreSettings" aria-expanded="false">參數</button></div>
+<div class="tools coreOnly" id="corePrefs" hidden>
+<button class="perpStudy" popovertarget="heatPrefs">熱圖調校 ▾</button>
+<label>VRVP<select id="vpStyle"><option value="split">主賣 × 主買</option><option value="volume">總量</option><option value="delta">Delta</option></select></label>
+<label>價值區<select id="vaPct"><option>68</option><option selected>70</option><option>80</option><option>90</option></select>%</label>
+<label class="perpStudy">累計起點<select id="cvdBase"><option value="all">資料起點</option><option value="view">可視區間</option><option value="day">每日 UTC 00:00</option></select></label>
+<label class="perpStudy">比例<select id="cvdScale"><option value="fit">貼合</option><option value="zero">包含零軸</option><option value="sym">零軸對稱</option></select></label>
+<label class="perpStudy"><input id="cvdSplit" type="checkbox">主買／主賣分線</label>
+<button class="perpStudy" id="cvdReset">CVD 歸零</button>
+<label class="onlyCME">冰山 ≥<input type="number" id="iceQty" min="1" max="10000000" value="10">口</label>
+<label class="onlyCME">補量 ≥<select id="iceRefills"><option>1</option><option selected>2</option><option>3</option><option>5</option></select>次</label>
+<label class="onlyCME">停損群 ≥<select id="stopLevels"><option>2</option><option selected>3</option><option>4</option><option>5</option></select>檔</label>
+<label class="onlyCME">掃單 ≥<select id="sweepLevels"><option>2</option><option selected>3</option><option>4</option><option>5</option><option>8</option></select>檔</label>
+<span id="imbControls" style="display:contents"></span></div>
+<div class="head spread"><div class="tabs" id="modes"><button data-mode="footprint" class="active">Footprint</button><button data-mode="heat">流動性熱圖</button><button data-mode="candle">K 線 + CVD</button><button data-mode="profile">成交分佈</button></div>
+<div class="row"><select id="span" aria-label="時間週期"><option value="5000">5 秒</option><option value="15000">15 秒</option><option value="60000" selected>1 分</option><option value="180000">3 分</option><option value="300000">5 分</option><option value="900000">15m</option><option value="3600000">1h</option><option value="86400000">1D · UTC</option></select>
+<select id="view" aria-label="足跡模式"><option>Bid × Ask</option><option>Delta</option><option>Volume</option></select>
+<label id="winLabel" hidden>視窗<select id="window"><option value="30000">30 秒</option><option value="120000">2 分</option><option value="300000">5 分</option><option value="900000" selected>15 分</option><option value="3600000">60 分</option><option value="0">全部</option></select></label><span id="zoomPair"><button id="zoomOut" title="縮小看 K 線" aria-label="縮小時間軸">−</button><button id="zoomIn" title="放大看 Footprint" aria-label="放大時間軸">＋</button></span><button id="unpan">回到最新</button></div></div>
+<div class="tools fpOnly" id="proTools">
+<button id="syncHeat" aria-pressed="false" title="H">同步熱圖</button>
+<label>每格<select id="priceGroup"><option value="auto">自動</option><option value="1">1</option><option value="2">2</option><option value="4">4</option><option value="5">5</option><option value="10">10</option><option value="20">20</option></select><span id="groupUnit">Tick</span></label>
+<select id="presetSlot" aria-label="個人模板"><option>A</option><option>B</option><option>C</option></select>
+<button id="savePreset">存模板</button><button id="applyPreset">套用</button><small id="presetMsg"></small>
+<button id="fullDesk" title="F · Esc 退出">全螢幕</button><button id="alertPrefs" aria-expanded="false">提示設定</button>
+<small>空白鍵 播放　H 熱圖　F 全螢幕</small></div>
+<div class="tools" id="alertTools" hidden><label>近 1 秒筆數 ≥ <input id="speedAlert" type="number" min="1" value="50"></label>
+<label>掛量淨變動 ≥ <input id="depthAlert" type="number" min="0.01" step="any" value="50"></label>
+<label>單筆 ≥ <input id="tradeAlert" type="number" min="0.01" step="any" value="20"></label><small id="alertUnit"></small></div>
+<div id="pulse" class="tools" role="status"></div>
+<div class="tools" id="clusterTools"><label>對角失衡<select id="ratio"><option value="2">200%</option><option value="3" selected>300%</option><option value="4">400%</option><option value="5">500%</option></select></label><label>最小量<select id="min"></select></label><label>堆疊<select id="stack"><option>2</option><option selected>3</option><option>4</option></select></label>
+<span id="fpLegend" class="fpOnly fpKeys"><span class="gold">□ POC</span>　<span class="red">Bid</span> × <span class="green">Ask</span></span>
+<button class="fpOnly" id="studyToggle" aria-expanded="false" aria-controls="studyPrefs">指標設定</button>
+<button class="fpOnly" id="fpStyle" aria-expanded="false" aria-controls="fpPrefs">顯示設定</button>
+<button class="fpOnly" id="wide" aria-pressed="false">放大主圖</button></div>
+<div class="fpOnly" id="studyPrefs" hidden>
+<div class="tools"><label>訊號方向<select id="studySide"><option value="both">雙向</option><option value="buy">買方</option><option value="sell">賣方</option></select></label>
+<small id="studyUnit"></small><button id="studyDefaults">恢復預設</button></div>
+<div class="tools"><label><input type="checkbox" id="showBig" checked> 大單氣泡</label>
+<label>單筆 ≥ <input id="bigMin" type="number" min="1" value="20"></label><small>同格同方向顯示最大筆</small></div>
+<div class="tools"><label><input type="checkbox" id="showHits" checked> 成交格篩選</label>
+<label>量 ≥ <input id="volumeMin" type="number" min="0" value="50"></label>
+<label>|Δ| ≥ <input id="deltaMin" type="number" min="0" value="15"></label>
+<label><input id="onlyImb" type="checkbox"> 限同向對角失衡</label></div>
+<div class="tools"><label><input type="checkbox" id="showZones" checked> 堆疊失衡區</label>
+<label><input id="onlyOpen" type="checkbox"> 只看未回測</label><small>使用上方失衡門檻，收盤後延伸到首次回測</small></div>
+</div>
+<div class="tools fpOnly" id="fpPrefs" hidden>
+<label>字級<select id="fpFont"><option>11</option><option selected>13</option><option>15</option><option>17</option></select></label>
+<label>配色<select id="fpColors"><option>紅／綠</option><option>橙／藍</option><option>綠／紅</option></select></label>
+<label><input type="checkbox" id="fpVolume" checked>量分佈</label>
+<label><input type="checkbox" id="fpPOC" checked>POC</label>
+<label><input type="checkbox" id="fpImb" checked>失衡與堆疊</label>
+<label><input type="checkbox" id="fpOHLC" checked>K 線</label>
+<button id="fpFit">自動價格軸</button></div>
+<div class="fpOnly" id="fpPanel">
+<div class="tools" id="drawTools">
+<div class="tabs" id="drawingModes" aria-label="繪圖工具">
+<button data-tool="pan" class="active" aria-pressed="true" title="平移和編輯標記">✥ 游標</button>
+<button data-tool="line" aria-pressed="false" title="在價位上點一下">─ 水平線</button>
+<button data-tool="box" aria-pressed="false" title="在圖上拖曳框選">▭ 矩形</button>
+<button data-tool="anchor" aria-pressed="false" title="點一根 K 線設定成交量加權均價起點">∿ AVWAP</button>
+<button data-tool="range" aria-pressed="false" title="拖曳指定首尾兩根 K 線">▥ 固定區間</button></div>
+<button id="undoMark" title="復原上一步繪圖" disabled>↶ 復原</button>
+<button id="deleteMark" title="刪除選取的標記" disabled>刪除</button>
+<div class="row" id="layerSwitch">
+<button id="toggleCompare" aria-pressed="false">雙圖</button>
+<button id="toggleHist" aria-pressed="true">量／Δ</button>
+<button id="toggleVp" aria-pressed="true">側邊 VP</button>
+<button id="toggleCvd" aria-pressed="true">CVD</button><button id="paneToggle" aria-controls="cvdCanvas derivChart" aria-expanded="true" title="收合或展開副圖">收合副圖</button></div>
+</div>
+<div id="anchorBar" class="spread" hidden><span id="anchorRead"></span><div class="row"><select id="sigma" aria-label="標準差帶"><option value="0">無標準差帶</option><option value="1" selected>±1σ</option><option value="2">±2σ</option></select><button id="clearAnchor">移除錨點 ×</button></div></div>
+<div id="rangeBar" hidden><span id="rangeInfo"></span><button id="clearRange">回到可視區間 ×</button></div>
+<div id="fpInfo" class="num"></div>
+<div id="plotRow"><canvas id="fpChart" aria-label="成交足跡主圖，左側主動賣，右側主動買。方向鍵平移，加減鍵縮放時間，Home 回到最新" tabindex="0"></canvas>
+<canvas id="ladderChart" hidden aria-label="即時委託簿，紅色賣盤、綠色買盤，數量單位 BTC"></canvas>
+<canvas id="vpCanvas" aria-label="側邊成交量分佈與七成價值區"></canvas>
+<canvas id="cursorPlane" aria-hidden="true"></canvas>
+<div id="plotNav" hidden>
+<button id="fitPrice" hidden title="恢復自動價格軸，保留時間範圍">自動縮放</button>
+<button id="jumpNow" hidden title="回到最新行情，保留縮放比例" aria-label="回到最新行情">最新 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m3 3 5 5-5 5m6-10 5 5-5 5"/></svg></button>
+</div></div>
+<div id="paneGrip" role="separator" aria-orientation="horizontal" aria-label="副圖高度" tabindex="0" title="拖曳調整副圖高度，雙擊恢復預設。也可用上下鍵調整。"></div>
+<div id="heatSync" hidden><div class="spread tools"><b>流動性熱圖</b><button popovertarget="heatPrefs" class="depthKey" title="熱圖調校 · 顏色表示掛量" aria-label="熱圖調校">掛量低<i aria-hidden="true"></i>高</button><small id="heatRead"></small></div>
+<canvas id="syncCanvas" aria-label="與主圖同步的歷史深度與成交"></canvas></div>
+<div id="comparePane" hidden>
+<div class="spread tools"><div class="row"><select id="compareSymbol" aria-label="副圖商品"><option value="same">同商品</option><option value="eth">ETHUSDT 永續 · Binance 即時</option></select><select id="compareSpan" aria-label="副圖週期"></select><small id="compareStatus"></small></div><span class="num blue" id="compareInfo"></span></div>
+<canvas id="compareChart" aria-label="同時間軸的第二張 K 線圖"></canvas></div>
+<canvas id="cvdCanvas" aria-label="累積成交量差（CVD）折線"></canvas>
+<canvas hidden id="derivChart" aria-label="未平倉量、OI 變化及歷史資金費率"></canvas>
+<canvas id="histCanvas" aria-label="各根成交量與 Delta 柱狀圖"></canvas>
+<div class="hint spread"><span id="studyHover">滾輪縮放時間　·　拖曳平移　·　右軸縮放價格　·　雙擊重設</span><span id="fpHint"></span></div></div>
+<div class="tools" id="heatTools" hidden><button popovertarget="heatPrefs" class="depthKey" title="熱圖調校 · 顏色表示掛量" aria-label="熱圖調校">掛量低<i aria-hidden="true"></i>高</button><label title="門檻越低，越容易顯示紅色。保留原始掛量。">滿色門檻<select id="strength"><option value="0.5">0.5×</option><option value="1" selected>1×</option><option value="2">2×</option></select></label><label>成交氣泡<select id="bubble"></select></label><span class="green">● 買入</span><span class="red">● 賣出</span></div>
+<canvas hidden id="chart" aria-label="流動性、價格及累積 Delta"></canvas>
+<div hidden id="inspect" class="hint"></div>
+</section>
+<section id="mboLab" class="onlyCME"></section>
+<section id="behaviorPanel" hidden>
+<div class="head spread"><h2>訂單流行為　<small>事件回測 · UTC</small></h2>
+<div class="row"><small id="behaviorPrompt" role="status"></small><button id="scanEvents">掃描至回放時間</button></div></div>
+<div class="tools"><label>累積量 ≥ <input id="behQty" required type="number" min=".01" max="10000000" step="any" value="5000"><span id="behUnit"></span></label>
+<label>位移 <span id="behPriceUnit">USDT</span> <input id="behStep" required type="number" min=".01" max="10000" step=".01" value=".50"></label>
+<label id="behWallBox">牆量 ≥ <input id="behWall" required type="number" min=".01" max="10000000" step="any" value="10000"></label>
+<label><input type="checkbox" checked id="behMarks">主圖標記</label></div>
+<div class="tools"><select id="behType" aria-label="行為種類"></select>
+<select id="behSide" aria-label="事件假設方向"><option value="">雙向</option><option value="B">向上假設</option><option value="A">向下假設</option></select>
+<small id="behScope"></small><button id="behReturn" hidden>回掃描終點</button></div>
+<div id="behHint" class="hint"></div>
+<details id="research" hidden>
+<summary>條件研究　·　先後順序、CVD、時段與多日比較</summary>
+<div class="tools"><label>先發生 <select id="leadEvent"></select></label>
+<label>間隔最多 <select id="leadWindow"><option>30</option><option>60</option><option selected>120</option><option>300</option></select> 秒</label>
+<label>之後 <select id="endEvent"></select></label>
+<select id="studyDir" aria-label="研究方向"><option value="">雙向</option><option value="B">向上</option><option value="A">向下</option></select>
+<label><input type="checkbox" id="requireCvd">60 秒價量背離</label></div>
+<div class="tools"><select id="studyClock" aria-label="研究時區"><option value="UTC">UTC</option><option value="America/New_York">紐約時間</option></select>
+<input type="time" id="studyFrom" value="00:00" aria-label="研究起點">至<input type="time" id="studyTo" value="00:00" aria-label="研究終點">
+<button id="usOpen">美股開盤 30 分</button><button id="studyAll">全天</button>
+<button id="studyAdd">加入本日</button><button id="studyClear">清空比較</button></div>
+<div id="researchNote" class="hint"></div><div class="scroll"><table id="researchStats"></table></div>
+<div class="hint" id="researchDates"></div><div class="scroll"><table id="researchExamples"></table></div>
+</details>
+<div id="behResults" hidden>
+<div class="scroll"><table id="behaviorStats"></table></div>
+<div class="hint">價差單位為 <span id="behStatsUnit">USDT</span>，向下假設已反向計算。色帶為 P10 至 P90，金線為中位數。MFE／MAE 為平均最大有利／不利幅度。僅統計已走完整個時間窗且有後續成交的事件。</div>
+<div class="spread tools"><div class="row"><b>事件明細</b><select id="behHorizon" aria-label="明細反應時間"><option>5 秒</option><option>30 秒</option><option>1 分鐘</option><option>5 分鐘</option></select></div>
+<div class="row"><button id="behNew">較新</button><small id="behPage"></small><button id="behOld">較早</button></div></div>
+<div class="scroll"><table id="behaviorList"></table></div>
+<div class="hint">點列回到確認時刻。回放倒帶會隱藏後續結果。事件可重疊，統計不含手續費、滑價或持倉模擬。</div>
+</div></section>
+<section id="l2Panel" hidden>
+<div class="spread head"><h2><span id="l2Title">L2 訂單流</span>　<small id="l2Unit"></small></h2>
+<div class="tabs" id="l2Tabs">
+<button data-list="walls" class="active">流動性牆 <b></b></button>
+<button data-list="changes">掛量增減 <b></b></button>
+<button data-list="absorptions">吸收候選 <b></b></button>
+<button data-list="reactions">大單反應 <b></b></button></div></div>
+<div class="tools"><label>牆量 ≥ <input type="number" min=".01" step="any" max="10000000" id="l2Wall" value="10000"></label>
+<label>持續<select id="l2Hold"><option value="500">0.5 秒</option><option value="1000">1 秒</option><option selected value="3000">3 秒</option><option value="5000">5 秒</option><option value="10000">10 秒</option></select></label>
+<label>大單 ≥ <input type="number" id="l2Big" value="1000" min=".01" max="10000000" step="any"></label>
+<label>統計窗<select id="l2Window"><option value="1000">1 秒</option><option value="5000" selected>5 秒</option><option value="10000">10 秒</option><option value="30000">30 秒</option></select></label>
+<label>反應窗<select id="l2Reaction"><option value="1000">1 秒</option><option selected value="3000">3 秒</option><option value="5000">5 秒</option><option value="10000">10 秒</option></select></label>
+<label>接近 ±<input id="l2Near" type="number" min="0" max="100" step="any" value="0.5"> USDT</label>
+<label><input type="checkbox" id="l2Marks" checked>足跡標記</label>
+</div><div class="hint" id="l2Hint"></div><div class="scroll"><table id="l2Table"></table></div>
+<div class="hint" id="l2Note"></div></section>
+<section class="fpOnly" id="flowPanel">
+<div class="head spread"><div class="tabs" id="flowTabs">
+<button class="active" data-detect="divergence">背離 <b></b></button>
+<button data-detect="absorption">吸收 <b></b></button>
+<button data-detect="bursts">聚合成交 <b></b></button>
+<button data-detect="icebergs">冰山候選 <b></b></button></div>
+<button id="detSettings" aria-expanded="false">偵測設定</button></div>
+<div id="detectOpts" hidden>
+<div class="tools"><label>最低量 <input id="eventMin" type="number" min="1" max="1000000" value="20"></label><label>轉折左右根數 <input id="pivot" type="number" min="1" max="10" value="2"></label>
+<label>聚合 ms <input id="windowMs" type="number" min="1" max="60000" value="250"></label><label>價差格數 <input id="ticks" type="number" min="0" max="100" value="2"></label>
+<label class="onlyCME">補量 ms <input id="refillMs" type="number" min="1" max="60000" value="500"></label><label class="onlyCME">次數 <input id="refills" type="number" min="2" max="30" value="2"></label></div>
+<div class="tools"><small>主圖標記</small><label><input type="checkbox" id="markD" checked> 背離</label><label><input type="checkbox" id="markA" checked> 吸收</label><label><input type="checkbox" id="markB"> 聚合</label><label class="onlyCME"><input type="checkbox" id="markI" checked> 補量</label></div></div>
+<div class="hint" id="detectNote"></div><div class="scroll"><table id="detectList"></table></div></section>
+<section class="fpOnly" id="sessions"><div class="spread head"><h2>時段分佈　<small>Session Profile · UTC</small></h2><div class="row"><label>歐洲起點 <input type="time" id="euStart" value="08:00"></label><label>美洲起點 <input type="time" id="usStart" value="13:00"></label></div></div>
+<div class="scroll"><table id="sessionTable"></table></div>
+<div class="hint" id="sessionNote">點時段套用至側邊 VP。僅統計當天已接收資料，無資料的時段留空。</div></section>
+<section class="fpOnly" id="studyMatches">
+<div class="head spread"><div class="tabs" id="studyTabs">
+<button class="active" data-study="big"><i>●</i> 大單 <b id="nBig"></b></button>
+<button data-study="hits"><i>◆</i> 成交格 <b id="nHits"></b></button>
+<button data-study="zones"><i>▤</i> 失衡區 <b id="nZones"></b></button></div>
+<small>最近 60 筆 · 點選定位主圖與 DOM</small></div>
+<div class="scroll"><table id="studyList"></table></div></section>
+<section id="tablePanel" hidden>
+<div class="spread head"><h2>成交足跡　<small>Footprint</small></h2><div class="row">
+<label>欄數<select id="cols"><option>4</option><option selected>6</option><option>8</option><option>12</option></select></label></div></div>
+<div class="scroll" id="fpwrap"><table id="ladder"></table></div>
+<div class="hint"><span class="red">主動賣</span> × <span class="green">主動買</span>　＊未收完　·　點價位固定追蹤，右欄從資料起點累積。</div>
+</section>
+<div class="duo">
+<section><div class="head spread"><h2>訂單流事件</h2><select id="signal" aria-label="事件種類"><option>全部</option><option>堆疊失衡</option><option>吸收候選</option><option>未完成拍賣</option></select></div>
+<div class="scroll" id="listBox"><table id="signals"></table></div><div class="hint">僅掃描已結束的區間。回放模式點事件可回看，判定條件見讀圖說明。</div></section>
+
+</div>
+</div>
+<section class="coreOnly" id="mboRail">
+<div class="head spread"><h2>MBO 事件</h2><small>截至回放時間 · UTC</small></div>
+<div id="mboSwitch">
+<label data-kind="ice"><input type="checkbox" id="iceOn" checked>冰山候選<b>0</b></label>
+<label data-kind="stop"><input type="checkbox" id="stopOn" checked>停損群候選<b>0</b></label>
+<label data-kind="sweep"><input type="checkbox" id="sweepOn" checked>掃單<b>0</b></label>
+</div>
+<div id="mboEvents"></div><button id="moreEvents" hidden>顯示更多</button>
+<div id="mboEvidence"></div>
+</section>
+<div class="right">
+<section><div class="head spread"><h2>Smart DOM</h2><div class="row"><label>變化<select id="look"><option value="5000">5 秒</option><option value="30000" selected>30 秒</option><option value="60000">60 秒</option></select></label><button id="center">居中</button></div></div>
+<div class="scroll"><table id="dom"></table></div>
+<div id="flowstats"></div><div id="replayDomHint" class="hint"></div></section>
+<section><div class="head spread"><h2>成交帶</h2><select id="tapeMode" aria-label="成交聚合方式"><option value="raw">原始逐筆</option><option value="0">同毫秒聚合</option><option value="100">100 ms 聚合</option><option value="250">250 ms 聚合</option></select><select id="filter" aria-label="最低成交量"></select></div><div class="scroll" id="tapeBox"><table id="tape"></table></div><div class="hint" hidden id="tapeNote">依第一筆時間合併連續同向成交，先聚合再篩量。每列可能包含多張委託。</div></section>
+<section><div class="head spread"><h2 id="queueTitle">逐單掛量</h2><button id="follow">跟隨買一</button></div><div id="queue"></div><div id="details"></div></section>
+<section><div class="head spread"><h2 id="watchTitle">大額掛單</h2><div class="row"><label>最小量<select id="wall"></select></label><label>範圍<select id="range"><option>10</option><option selected>32</option><option>80</option></select></label></div></div>
+<div class="scroll" style="max-height:330px"><table id="watch"></table></div><div id="watchHint" class="hint"></div></section>
+</div></div>
+<footer id="status"></footer></main>
+<div id="heatPrefs" popover="auto" role="dialog" aria-labelledby="heatHeading">
+  <div class="spread"><strong id="heatHeading">熱圖調校</strong><button popovertarget="heatPrefs" popovertargetaction="hide" aria-label="關閉熱圖調校">關閉</button></div>
+  <label>配色<select id="heatPalette"><option value="spectrum">青藍 · 黃 · 紅</option><option value="blue">深藍 · 亮紅</option></select></label>
+  <div class="heatRamp" aria-hidden="true"></div>
+  <label>高斯平滑<select id="heatSmooth">
+    <option value="auto">自動 · 隨縮放</option><option value="0">關閉</option>
+    <option value="0.6">輕柔 · σ 0.6 格</option><option value="1">標準 · σ 1 格</option><option value="1.5">柔和 · σ 1.5 格</option>
+  </select></label>
+  <label>自動對比度<input type="checkbox" id="heatAuto" checked></label>
+  <label for="heatLow">低掛量截斷<span id="heatFloor">不截斷</span></label>
+  <input id="heatLow" type="range" min="0" max="50" value="0" step="1" aria-describedby="heatHint">
+  <label for="heatHigh">高掛量截斷<span id="heatCeil">P95</span></label>
+  <input id="heatHigh" type="range" min="75" max="100" value="95" step="1" aria-describedby="heatHint">
+  <p id="heatHint">最高約 5% 的掛量共用頂端紅色。只計算可見的正掛量。平滑沿價格軸進行，游標與盤口保留原始數值。</p>
+  <div class="spread"><button id="heatPlain">全部關閉</button><button id="heatDefault">恢復預設</button></div>
+</div>
+<dialog id="help"><div class="spread"><h2>讀圖與計算方式</h2><button onclick="this.closest('dialog').close()">關閉</button></div>
+<p><strong>dxFeed Demo</strong>　從商品選單直接連線至官方測試服務。ES、NQ、GC 可能只有日摘要。SPY 與 AAPL 是美股延遲逐筆範例，數量單位為股。僅繪製本次連線收到的有效逐筆，未知方向只計入總量，時差按最新有效成交與裝置時鐘計算。此模式不提供 MBO。斷線後需手動重連，統計會重置。</p>
+<p><strong>合併主圖</strong>　用左側按鈕開關圖層，點右軸標籤或右側選單選取價位。藍紫與青色帶是成交密集區估算，取最近 48 小時已收盤的 1m 成交額，按每分鐘均價分組，從首次出現的時間開始畫。熱圖顯示本次連線的深度快照。預設以青藍色顯示一般掛量，黃橙色顯示高掛量，紅色顯示最高掛量。逐價明細齊全後才顯示 VRVP、POC、VAH、VAL、HVN。頂欄和盤口維持即時，主圖與判定跟隨回放游標，向左平移只改變可視範圍。</p>
+<p><strong>掛單牆</strong>　淺藍色為買牆，粉色為賣牆。橫向光帶和虛線標示即時牆價，掛量越大顏色越亮。實線只涵蓋連續觀測到的時段。按 1 USDT 分組，左側數字為該區間同一側的即時掛量（BTC），右軸標示區間下緣。點數字、色帶或價格可看價格範圍及持續時間。最多顯示掛量最大的五面牆。回放時隱藏即時牆價。</p>
+<p><strong>資料來源</strong>　RT 表示該串流正在接收即時資料。Binance 成交與深度各以 3 秒內的最新資料判定，回放時標為非 RT。dxFeed Demo 只顯示實際收到的摘要或延遲成交，未接入 CME 即時 MBO。</p>
+<p><strong>繪圖與 FRVP</strong>　從「繪圖」挑工具，在主圖拖曳。量尺顯示價差、漲跌幅和經過時間。拖動端點可改斜率，Esc 取消，Delete 刪除。FRVP 以選取的首尾 K 線為界，每 1 USDT 累加成交並顯示 POC、VAH、VAL。紫色區間保留原時間，VRVP 獨立跟隨畫面。資料未齊時不估算，近期短區間會自動補數，較長區間請從「資料」載入可視逐筆。</p>
+<p><strong>永續 CVD</strong>　主動買量減主動賣量累計。從「參數」選資料起點、可視首根或每日 UTC 零點，也可從當前行情時間歸零。淨值單位為 mBTC。分線分別累計主動買量與主動賣量（BTC）。折線連接各時段的累積值，缺資料或跨歸零點時斷開。副圖的設定不改變識別用的原始數列。</p>
+<p><strong>掛單牆減量判讀</strong>　只對淨減的牆顯示估計原因。以深度更新的交易時間切分，將每一檔減量與同價、對向主動成交配對，最多配到該檔減量。「疑吃」表示減量可由成交解釋，「疑撤」表示找不到相符成交，「混合」表示部分配對，「待核」表示資料不足。點標籤看累計消耗、未配對減量與增掛。牆降到門檻以下時，事件欄保留最後一次取樣區間的判讀約一分鐘。無法識別個別委託。</p>
+<p><strong>5s 掛量變化</strong>　比較同一側、同一價格區間的最新掛量與 5 秒前的掛量（BTC）。以當時最近一筆深度快照為準。綠色加號表示增加，紅色減號表示減少，0.000 表示持平。資料不足或觀測中斷時顯示「—」。減少可能來自成交、撤單或移價。</p>
+<p><strong>自動判定</strong>　昨日與上週按 UTC 計，週一為週首。波段高低點須由左右各兩根已收盤 K 線確認。假突破為越過前 8 根高低點後收回，背離為創新高或新低但 CVD 未跟隨，吸收候選為量能達均量、主動方向與收盤位置相反，且達 Delta 門檻。大單按聚合成交計，掛單牆須連續達標至少 3 秒。這些都是規則標記，無法辨識個別委託。自訂價位、門檻和固定的價位只在本次看盤有效。</p>
+<p><strong>歷史反應</strong>　使用已載入且已收盤的 15m K 線。前一根收在範圍外、當根觸及，才計一次。觸及後第 3 根收在另一側算穿越，回到原側算守住，仍在範圍內為未定。觀察區間不重疊。百分比只計同側且結果明確的樣本，至少 5 次才顯示。這是事後統計，並非預測機率。</p>
+<p><strong>永續雙圖</strong>　左圖按「K 線」或「Footprint」可快速切換縮放。上方數字和右側熱圖維持即時，左圖回放只使用游標前已公布的樣本。OI 每 15 秒查詢，ΔOI 為兩個相鄰 5 分鐘快照之差，單位 BTC。下圖依主圖週期計算區間變化，短於 5 分鐘時只標示可用的 5 分鐘觀測值。點資金費率看歷史結算。掛單按 1 USDT 分組，掛量由低到高依序為深藍、青藍、淡黃、橙、紅。點色條可切換為亮度遞增的深藍至亮紅配色。買賣兩側共用色階，紅色不代表賣單。綠紅圓點為主動買賣，菱形為空單／多單強平。強平由 Binance 每秒最多推送該商品最大一筆快照，僅計本次收到的已成交量，可能漏報。深度和強平沒有離線回補，停止接收會關閉即時連線。</p>
+<p><strong>30 日＋即時</strong>　先載入已收盤 K 線，使用 Binance USDⓈ-M 永續合約成交價，按聚合成交 ID 銜接歷史與即時，同價同方向的成交可能合併。盤中依聚合組數計算，15 分鐘收盤核對後採官方成交筆數。連線中斷時保留畫面並重新補數。暫停或倒帶仍接收最新成交，按「回到即時」恢復跟隨。「停止接收」會關閉串流。沒有逐單委託或錄製。</p>
+<p><strong>Binance 最近 30 日</strong>　依 Binance 的 UTC 時間及已公布的 BTCUSDT 逐筆日檔決定範圍。先載入官方 K 線與主動買賣量，逐筆檔核對完成後再展開足跡、VRVP 與 CVD 高低點。超過兩天請按「載入可視逐筆」，整月可能超過 1 GB。數量為 mBTC，1,000 mBTC 等於 1 BTC。主動方向由買方是否掛單判定，沒有逐單委託 ID。要換日期，請開啟「歷史逐筆」。</p>
+<p><strong>核心看盤</strong>　用滾輪或 −／＋ 縮放，縮小顯示 K 線，放大恢復 Footprint。核心看盤的「每格」選自動時，15m 及以上會按可見價格範圍合併足跡價位。日線按 UTC 零點切分，星號代表未完結或起始資料不完整。拖曳平移，VRVP 按可視 K 線成交重算，CVD 從已載入資料起點累積。右欄可獨立切換冰山、停損群和掃單。點事件定位足跡，點「回放至事件」才改變回放時間。標記數字是口數，＋表示同一根還有其他事件。藍色冰山取被動方向，橙色停損群與紫色掃單取主動方向。無逐單資料時僅顯示成交分析。</p>
+<p><strong>完整交易日</strong>　先選商品和 UTC 日期，再按「載入整日」。已發布的 Binance USDⓈ-M 永續逐筆日檔會先核對 SHA-256。可拖動整日滑桿、指定時間或選段，成交量與 CVD 自當日開始累積，其餘指標按段計算。「ETH 範例日」載入 2025-09-01。選每月 1 日可下載 Tardis 免費深度，按「加入 25 檔深度」選同一日同商品的 book_snapshot_25 CSV.GZ。每秒取首張可用快照，DOM 顯示原價，熱圖按 1 USDT 合併可見量。沒有逐委託 ID。</p>
+<p><strong>看盤工作區</strong>　H 開關與足跡同時間的熱圖，F 全螢幕，空白鍵播放／暫停。Tick 聚合影響足跡、失衡與側邊分佈，DOM 和熱圖保留原解析度。右側成交帶和 DOM 可以獨立捲動。A、B、C 模板按商品分開。提示顯示最近 1 秒的速度、最大單筆和最大掛量淨變動。</p>
+<p><strong>期貨逐單</strong>　「匯入 MBO」讀取同一 ES、NQ 或 GC 合約的多日 Databento CSV 或 CSV.GZ，可多選日期不重疊的檔案，合計最多 50 萬筆。需要起始 Reset 和完整事件。只在分頁內解析。點「逐單分析」可查 ID、配對與跨檔事件。佇列是可見順位推估，停損群和冰山是候選。</p>
+<p><strong>條件研究</strong>　掃描後展開條件研究，可選擇同方向的先後事件、60 秒價量背離、紐約時間或 UTC 時段。選「補量牆 vs 抽牆」可比較成交越過牆價的比例。按「加入本日」保留本分頁內相同條件的跨日比較，重選同一天會取代舊結果。</p>
+<p><strong>事件回測</strong>　右上角可跳至分析區。選「掃描至回放時間」統計已載入的 ESZ5 或 Binance 歷史逐筆。選單可分開看六類行為和方向假設。足跡標記為收（掃蕩收回）、掃（跨檔成交）、衰（衰竭）、困（受困）、抽（反覆抽牆）、吸（吸收區）。綠色代表向上假設，紅色代表向下。抽牆和吸收區需要 ESZ5 或 L2 增量。點列回看後，按「回掃描終點」恢復全部結果。</p>
+<p><strong>L2 訂單流</strong>　整日成交載入後，按「下載 L2 增量」，再用「加入 L2 增量」開啟同日的 incremental_book_L2 原檔。它和 25 檔快照的檔名可能相同，兩種檔案擇一使用。點 Smart DOM 價位可看連續掛量時間。足跡圖上綠紅線表示買賣牆，金圈表示吸收候選。僅憑 L2 無法辨識個別委託或確認撤單。</p>
+<p><strong>大單反應</strong>　載入短區間或整日成交即可看。藍色與粉紫色三角分別代表順向與逆向，尖端指向漲跌方向。反應窗結束後才顯示，點表格列可定位。</p>
+<p><strong>歷史逐筆</strong>　直接按最近時段，或指定 UTC 起訖（含起點、不含終點）。向右拖動足跡圖超過最早一根再放開，可接回更早的逐筆。短區間使用永續聚合成交，一次最多 1 小時、10 萬組。向前擴充會從新的起點重算 CVD，沒有歷史掛單資料。「下一時段」依原查詢長度切換。關閉分頁即釋放行情。</p>
+<p><strong>本機行情庫</strong>　僅接受 USDⓈ-M 永續成交。點「載入區間」與「重播」即可跨日回看。回放使用交易所成交時間、深度接收時間。分段時成交總量及 CVD 延續，其他指標按當前段計算，長空白會跳過。</p>
+<p><strong>錄製</strong>　勾選 BTC 或 ETH 後按「開始錄製」。獨立連線的每秒深度快照採買一附近各 40 格，實際範圍受原始快照限制，超過 2.5 秒即停用。保留頁面開啟，結束前按「停止並寫入」。休眠、背景節流、瀏覽器容量或網路中斷都可能造成缺口。關閉一般看盤連線不會停止錄製。</p>
+<p><strong>回補與管理</strong>　分頁錄製期間約每兩秒讀取最近 1,000 筆原始成交，行情繁忙時可能漏單。更早資料可用專案的 replay/download.py 下載官方原始 trades 日檔並驗證 SHA-256，再匯入 ZIP 或 CSV。只補成交，沒有歷史深度。合約原始成交 ID 可自然跳號，缺號不等於缺失成交，無法檢查缺失的頭尾或深度。資料存於此瀏覽器 IndexedDB，清除瀏覽資料或使用私密視窗可能使資料消失。刪除需確認。</p>
+<p><strong>切換來源</strong>　ESZ5 使用 2025-09-22 歷史樣本。切換到 BTCUSDT 即時模式會連接 Binance 公開永續行情，雙圖可另選 ETHUSDT，從同步完成起計算。1 mBTC = 0.001 BTC。BTC 的頁首及逐筆成交保留原價；圖表以每美元分組，下緣為標價。熱圖色階取同桶買賣掛量之和。遇到缺口重建取樣，停止或斷線時不再更新。</p>
+<p><strong>Footprint 主圖</strong>　每欄為一根 K 線，細線為高低範圍，實體連接開收。每列左為主動賣，右為主動買，背景條長度按該根最大價位成交量縮放。亮色底為對角失衡，側邊粗線為堆疊。下方顯示各根總量及 Delta，＊為尚未收完或取樣起點不完整。縮小時只顯示 K 線與量柱，放大後恢復逐價成交和標記。</p>
+<p><strong>大單氣泡</strong>　每筆主動成交獨立比較門檻。圓圈依單筆數量變大，同一根、同價、同側只畫最大筆，明細保留每筆。配色與足跡一致。BTC 以 mBTC 設定，明細保留原成交價。</p>
+<p><strong>成交格篩選</strong>　紫色菱形表示該價位總量及 Delta 絕對值都達標。勾選同向失衡時，Delta 方向需與該格對角失衡一致。未收盤的格子隨成交更新。</p>
+<p><strong>堆疊失衡區</strong>　完整 K 線收盤後，由連續失衡價位向右延伸。後續第一根在區內有成交的 K 線即為回測，含上下緣。跳空跨過不算。只看未回測會隱藏已回測區。方向套用於三項指標，勾選框控制主圖標記，明細仍可查詢。</p>
+<p><strong>側邊 VP</strong>　預設按可視 K 線計算，包含兩端部分露出的 K 線。藍色為 70% 價值區，金色為 POC，VAH 和 VAL 是區間上下界。滑過側欄可查價位量與 Delta，點擊定位 DOM。選「固定區間」後在主圖左右拖曳，起訖兩根都會計入；方向不限。紫色區持續綁定原時間，按「回到可視區間」解除。</p>
+<p><strong>CVD 副圖</strong>　從取樣起點逐筆累積主動買減主動賣，平移時保留先前累積值。副圖與足跡共用時間軸。滑動查看該根 CVD 開高低收，滾輪縮放時間，拖動同步平移。</p>
+<p><strong>繪圖</strong>　選水平線後點價位，或選矩形拖曳兩個角。畫完回到游標，可拖線或框邊移動、拖矩形角點調整。點邊後按刪除或 Delete，Esc 取消操作。復原可撤銷最近的標記變更。本機瀏覽器可用儲存空間時會自動保存設定和圖形。不同商品獨立，重新開啟仍預設離線。</p>
+<p><strong>看盤工具列</strong>　「回放」可暫停、調速和跳至指定時間。「資料」可查看連線狀態、載入逐筆、匯入 MBO 或停止接收。藍點表示可載入逐筆，黃點表示資料尚待核對或連線異常。右上角的側欄按鈕可收合關鍵價位與盤口。展開「歷史反應」查看價位統計，在「事件」旁點「驗證」開啟歷史報告。</p>
+<p><strong>永續合約看盤</strong>　水平滑動觸控板平移，滾輪或雙指捏合縮放時間。雙擊右側價格軸可恢復自動縮放，雙擊底部時間軸可重設時間範圍。按 End 或點「最新」回到行情末端，保留 K 線寬度。拖曳 CVD 或 OI 可同步平移主圖，資金費率使用獨立時間軸。</p>
+<p><strong>操作</strong>　圖上滾輪縮放時間，右軸滾輪或上下拖曳縮放價格。拖曳圖面平移，雙擊重設。下方時間軸可左右拖曳縮放。點價位固定 DOM，回放時 Shift 點擊跳至該根結束，最晚只到當前時間。回看時 DOM 仍為目前時刻。切換到其他圖表可查看下方足跡表。</p>
+<p><strong>量／Δ 與雙圖</strong>　上排藍柱為成交量，下排以零為中心表示主動買減主動賣。雙圖共用時間範圍，可分別調週期，拖曳與縮放同步。BTC 模式可另選 ETHUSDT，從第二連線同步後才有資料。</p>
+<p><strong>AVWAP</strong>　點選工具再點起始 K 線，藍線為從該根起算的成交量加權均價，虛線為成交量加權的母體標準差帶。可選 1σ、2σ 或關閉。</p>
+<p><strong>偵測設定</strong>　價位與 CVD 連線顯示相鄰轉折點背離，等右側指定根數收盤才確認。A 為吸收候選，要求高低點有向外成交、極端區主動量至少佔全根 20% 並達最低量，收盤回退至少指定價差格數（最少一格）。Σ 代表同側兩筆以上、總量達標且整組價差與距首筆時間在設定內。I 為 MBO 補量候選，配對成交後同價同側快速新增或增量，連續次數與成交量達標；下一輪成交與上次補量間隔沿用聚合時間。跨 ID 可能誤判，不能確認隱藏單。明細顯示首次確認時間及目前累計，聚合標記預設關閉。</p>
+<p><strong>時段與儲存</strong>　時段為自訂的 UTC 分段，不會自動套用交易所日曆。只含當天已收到的成交。設定、週期、圖形存在本機瀏覽器，重開預設 ES；永續重新取樣時會清除固定區間和錨點。</p>
+<p><strong>熱圖</strong>　色階表示可見掛量。滑鼠移動查深度，點擊定價，滾輪改時間範圍，左右拖動查看較早的時間。圖表平移只移動主圖，DOM 與足跡仍跟隨當前時間。回放時點 CVD 區域或按住 Shift 點擊可跳至該時間。氣泡是單筆主動成交。藍線是 CVD，金色虛線是所選價位。</p>
+<p><strong>成交分佈</strong>　以主圖視窗計算成交量、VWAP、價值區及各價位出現成交的 1 分鐘區間數（TPO）。POC 取最高成交量、同量取較低價。由 POC 逐次納入成交較多的相鄰有成交價位，至至少 70%，平手先取較低價。</p>
+<p><strong>足跡</strong>　上方一格的主動買對下方一格的主動賣。兩者都大於零，較大者達比例與最小量才著色。連續同側達指定層數標側邊。每欄金框是該根 POC。階梯價差為 ES 0.25 點或 BTC 1 USDT，BTC 同一桶可能兩側都有掛量。</p>
+<p><strong>下方訂單流事件表</strong>　此表沿用單一極值格規則。吸收候選要求極值價的向外主動量達最小量及整根量的 20%，收盤退回至少兩格。未完成拍賣指極值價兩側皆有成交。均為自訂觀察規則，非交易訊號。初始不足一整根的區間不掃描。</p>
+<p><strong>119 口案例</strong>　跳至 00:05:54.928 UTC。這個 ID 初始為 119 口，同一毫秒內變為 115 口。播放或選擇下一筆變動，觀察原單的變化。價位有量占比以當前主圖時間範圍計算，與個別訂單持續時間不同。</p>
+<p><strong>DOM</strong>　＋／− 為淨新增掛量，ES 扣除同一事件同 ID、同價、同側可配對的被動成交，其餘減量不能一概認為是撤單。BTC 為每次深度更新的桶淨變化，無逐單 ID。ES 的 ≥ 表示初始快照已經存在的單。</p>
+</dialog>
+<script>
+/* FLOW */
+/* HISTORY */
+/* STORE */
+/* ANALYTICS */
+/* METRICS */
+/* DETECTORS */
+/* STUDIES */
+/* ENGINE */
+/* BINANCE */
+const events=/* EVENTS */;
+/* CONTRACTS */
+/* CHARTS */
+/* GRID-RENDERER */
+/* FOOTPRINT */
+/* NAVIGATION */
+/* OVERLAYS */
+/* CHART-TOOLS */
+/* LAYERS */
+/* DESK */
+/* PANES */
+/* WORKSPACE */
+const midnightSample=/* MIDNIGHT */;
+/* ARCHIVE */
+/* AGENT */
+/* TICK-RANGE */
+/* ONLINE */
+/* DAY-TAPE */
+/* DAY-DEPTH */
+/* L2-BOOK */
+/* L2-ANALYSIS */
+/* L2-PANEL */
+/* TRADE-BEHAVIORS */
+/* EVENT-STUDY */
+/* BEHAVIOR-PANEL */
+/* DAY */
+/* MONTH */
+/* CONTINUOUS */
+/* WALL-FLOW */
+/* IDENTIFY */
+/* SIGNAL-CHECK */
+/* LEVEL-FLOW */
+/* SEQUENCE */
+/* DOM-FLOW */
+/* JOINT */
+/* HISTORICAL-DEPTH */
+/* DEPTH-WINDOW */
+/* DEPTH-HISTORY */
+/* MBP-SIGNALS */
+/* MBP-PANEL */
+/* INLINE-DOM */
+/* SMART-DOM */
+/* TERMINAL */
+/* FUTURES */
+/* PRO-DESK */
+/* CONDITIONS */
+/* MBO-LAB */
+/* FOCUS */
+/* DXFEED */
+/* APP */
+</script></html>

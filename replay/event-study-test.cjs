@@ -1,0 +1,41 @@
+const assert=require('node:assert/strict'),vm=require('node:vm'),fs=require('node:fs');
+const {groupPrints,tickSeries,scoreEvents,studyDistribution,collectRuns}=require('./event-study.js');
+const ctx=vm.createContext({performance});
+for(const file of ['l2-book','event-study'])vm.runInContext(fs.readFileSync(__dirname+'/'+file+'.js','utf8'),ctx);
+const t=(ms,exact,side='B',qty=10)=>({ms,exact,side,qty});
+const rows=[t(0,100),t(0,101),t(0,102),t(0,104,'A'),t(1,95),t(5000,109),t(5001,80),t(30000,102)];
+const grouped=groupPrints([t(1,100),t(101,101),t(102,102),t(103,102,'A'),t(104,102)],100,15);
+assert.deepEqual(grouped,[{side:'B',start:1,lo:100,hi:101,count:2,qty:20,ms:101,bucket:101}]);
+const runs=[];assert.deepEqual([...collectRuns(rows,runs,25)],rows);assert.equal(runs.length,1);
+const series=tickSeries(rows),events=[runs[0],{ms:0,side:'A'},{ms:30000,side:'A'}];
+scoreEvents(series,events,60000);
+assert.equal(events[0].reference,104);
+assert.deepEqual(events[0].outcomes[0],{d:5,mfe:5,mae:9});
+assert.deepEqual(events[1].outcomes[1],{d:2,mfe:24,mae:5});
+assert.equal(studyDistribution(events,0,4999).n,0);
+assert.deepEqual(studyDistribution(events,0,60000),{n:2,up:.5,missing:1,pending:0,avg:0,p10:-4,p50:0,p90:4,mfe:7,mae:7});
+const long=Array.from({length:4100},(_,i)=>t(i*80,100+Math.round(Math.sin(i)*40)));
+const e={ms:900,side:'B'};scoreEvents(tickSeries(long),[e],310000);
+for(const [i,h] of [5000,30000,60000,300000].entries()){
+ const p=long.filter(x=>x.ms>900&&x.ms<=900+h).map(x=>x.exact);
+ assert.deepEqual(e.outcomes[i],{d:p.at(-1)-e.reference,mfe:Math.max(...p)-e.reference,mae:e.reference-Math.min(...p)});
+}
+const snap={ms:0,reset:true,pairs:[10000,50,-10010,100]};
+const scan=(b,r)=>ctx.depthBehaviors([snap,...b.map(([ms,...pairs])=>({ms,pairs}))],r,{wallQty:100,minQty:20,near:.5,step:.5},async()=>{});
+(async()=>{
+ const flash=[[100,9990,200],[500,9990,0],[1000,9980,220],[1200,9980,5]];
+ const hits=[t(50,100.1),t(450,100),t(850,100.1),t(1100,100)];
+ const [s]=await scan(flash,hits);
+ assert.equal(s.ms,1200);assert.equal(s.kind,'spoof');assert.equal(s.side,'A');
+ assert.equal((await scan(flash,hits.map(x=>({...x,exact:100})))).length,0);
+ assert.equal((await scan(flash,[...hits,t(1110,99.8,'A',100)])).length,0);
+ assert.equal((await scan(flash.slice(0,3),hits)).length,0);
+ const batches=[[500,10000,48],[2000],[3400],[4100,10000,50],[6000],[7000],[7200]];
+ const fills=[t(400,100,'A',30),t(4000,100,'A',50)];
+ const [z]=await scan(batches,[...fills,t(7100,99,'A')]);
+ assert.equal(z.kind,'zone');assert.equal(z.ms,7000);assert.equal(z.until,7100);
+ assert.equal((await scan(batches.slice(0,5),fills)).length,0);
+ assert.equal((await scan(batches,[...fills,t(5000,99)])).length,0);
+ assert.equal((await scan(batches.filter(x=>x[0]!==2000),fills)).length,0);
+ console.log('PASS cross-level runs, directional distributions, expiry, no lookahead, L2 flashes and held zones');
+})().catch(e=>{console.error(e);process.exitCode=1});

@@ -1,0 +1,325 @@
+{
+  "symbol": "ESZ5",
+  "records": 3667804,
+  "groups": 2930048,
+  "fills": 353470,
+  "noId": 0,
+  "splitTime": 2474,
+  "sha256": "78583fb4f708f763b95f77cae4f84fdb9a9f823e6c46334b5332fb6828f450b4",
+  "firstTrade": "2025-09-22T00:00:00.158Z",
+  "last": "2025-09-22T15:59:59.951Z",
+  "seconds": 57537.793,
+  "trades": 153819,
+  "unknown": 0,
+  "depthBreaks": 4456,
+  "from": "2025-09-22T00:01:00.158Z",
+  "to": "2025-09-22T15:59:57.951Z",
+  "main": {
+    "sweep": {
+      "reference": 46,
+      "predicted": 53,
+      "hits": 25,
+      "unmatched": 28,
+      "missed": 21,
+      "precision": 47.17,
+      "recall": 54.35,
+      "f1": 50.51
+    },
+    "iceberg": {
+      "reference": 206,
+      "predicted": 57,
+      "hits": 12,
+      "unmatched": 45,
+      "missed": 194,
+      "precision": 21.05,
+      "recall": 5.83,
+      "f1": 9.13
+    },
+    "stop": {
+      "reference": 15,
+      "predicted": 4,
+      "hits": 2,
+      "unmatched": 2,
+      "missed": 13,
+      "precision": 50,
+      "recall": 13.33,
+      "f1": 21.05
+    }
+  },
+  "relaxed250ms": {
+    "sweep": {
+      "reference": 46,
+      "predicted": 53,
+      "hits": 25,
+      "unmatched": 28,
+      "missed": 21,
+      "precision": 47.17,
+      "recall": 54.35,
+      "f1": 50.51
+    },
+    "iceberg": {
+      "reference": 206,
+      "predicted": 57,
+      "hits": 12,
+      "unmatched": 45,
+      "missed": 194,
+      "precision": 21.05,
+      "recall": 5.83,
+      "f1": 9.13
+    },
+    "stop": {
+      "reference": 15,
+      "predicted": 4,
+      "hits": 2,
+      "unmatched": 2,
+      "missed": 13,
+      "precision": 50,
+      "recall": 13.33,
+      "f1": 21.05
+    }
+  },
+  "sweepExact": {
+    "reference": 46,
+    "predicted": 53,
+    "hits": 5,
+    "unmatched": 48,
+    "missed": 41,
+    "precision": 9.43,
+    "recall": 10.87,
+    "f1": 10.1
+  },
+  "sweepControl": {
+    "reference": 46,
+    "predicted": 55,
+    "hits": 46,
+    "unmatched": 9,
+    "missed": 0,
+    "precision": 83.64,
+    "recall": 100,
+    "f1": 91.09
+  },
+  "controlExact": {
+    "reference": 46,
+    "predicted": 55,
+    "hits": 32,
+    "unmatched": 23,
+    "missed": 14,
+    "precision": 58.18,
+    "recall": 69.57,
+    "f1": 63.37
+  },
+  "phases": [
+    {
+      "offset": 0,
+      "samples": 532955,
+      "iceberg": {
+        "reference": 206,
+        "predicted": 57,
+        "hits": 12,
+        "unmatched": 45,
+        "missed": 194,
+        "precision": 21.05,
+        "recall": 5.83,
+        "f1": 9.13
+      }
+    },
+    {
+      "offset": 25,
+      "samples": 532892,
+      "iceberg": {
+        "reference": 206,
+        "predicted": 57,
+        "hits": 12,
+        "unmatched": 45,
+        "missed": 194,
+        "precision": 21.05,
+        "recall": 5.83,
+        "f1": 9.13
+      }
+    },
+    {
+      "offset": 50,
+      "samples": 532917,
+      "iceberg": {
+        "reference": 206,
+        "predicted": 49,
+        "hits": 9,
+        "unmatched": 40,
+        "missed": 197,
+        "precision": 18.37,
+        "recall": 4.37,
+        "f1": 7.06
+      }
+    },
+    {
+      "offset": 75,
+      "samples": 532975,
+      "iceberg": {
+        "reference": 206,
+        "predicted": 51,
+        "hits": 12,
+        "unmatched": 39,
+        "missed": 194,
+        "precision": 23.53,
+        "recall": 5.83,
+        "f1": 9.34
+      }
+    }
+  ],
+  "holdout": {
+    "from": "2025-09-22T15:08:01.000Z",
+    "to": "2025-09-22T15:59:57.951Z",
+    "main": {
+      "sweep": {
+        "reference": 1,
+        "predicted": 2,
+        "hits": 1,
+        "unmatched": 1,
+        "missed": 0,
+        "precision": 50,
+        "recall": 100,
+        "f1": 66.67
+      },
+      "iceberg": {
+        "reference": 24,
+        "predicted": 9,
+        "hits": 0,
+        "unmatched": 9,
+        "missed": 24,
+        "precision": 0,
+        "recall": 0,
+        "f1": 0
+      },
+      "stop": {
+        "reference": 1,
+        "predicted": 0,
+        "hits": 0,
+        "unmatched": 0,
+        "missed": 1,
+        "precision": null,
+        "recall": 0,
+        "f1": 0
+      }
+    },
+    "relaxed250ms": {
+      "sweep": {
+        "reference": 1,
+        "predicted": 2,
+        "hits": 1,
+        "unmatched": 1,
+        "missed": 0,
+        "precision": 50,
+        "recall": 100,
+        "f1": 66.67
+      },
+      "iceberg": {
+        "reference": 24,
+        "predicted": 9,
+        "hits": 0,
+        "unmatched": 9,
+        "missed": 24,
+        "precision": 0,
+        "recall": 0,
+        "f1": 0
+      },
+      "stop": {
+        "reference": 1,
+        "predicted": 0,
+        "hits": 0,
+        "unmatched": 0,
+        "missed": 1,
+        "precision": null,
+        "recall": 0,
+        "f1": 0
+      }
+    },
+    "sweepExact": {
+      "reference": 1,
+      "predicted": 2,
+      "hits": 0,
+      "unmatched": 2,
+      "missed": 1,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0
+    },
+    "sweepControl": {
+      "reference": 1,
+      "predicted": 1,
+      "hits": 1,
+      "unmatched": 0,
+      "missed": 0,
+      "precision": 100,
+      "recall": 100,
+      "f1": 100
+    },
+    "controlExact": {
+      "reference": 1,
+      "predicted": 1,
+      "hits": 0,
+      "unmatched": 1,
+      "missed": 1,
+      "precision": 0,
+      "recall": 0,
+      "f1": 0
+    },
+    "phases": [
+      {
+        "offset": 0,
+        "samples": 532955,
+        "iceberg": {
+          "reference": 24,
+          "predicted": 9,
+          "hits": 0,
+          "unmatched": 9,
+          "missed": 24,
+          "precision": 0,
+          "recall": 0,
+          "f1": 0
+        }
+      },
+      {
+        "offset": 25,
+        "samples": 532892,
+        "iceberg": {
+          "reference": 24,
+          "predicted": 10,
+          "hits": 1,
+          "unmatched": 9,
+          "missed": 23,
+          "precision": 10,
+          "recall": 4.17,
+          "f1": 5.88
+        }
+      },
+      {
+        "offset": 50,
+        "samples": 532917,
+        "iceberg": {
+          "reference": 24,
+          "predicted": 10,
+          "hits": 0,
+          "unmatched": 10,
+          "missed": 24,
+          "precision": 0,
+          "recall": 0,
+          "f1": 0
+        }
+      },
+      {
+        "offset": 75,
+        "samples": 532975,
+        "iceberg": {
+          "reference": 24,
+          "predicted": 10,
+          "hits": 0,
+          "unmatched": 10,
+          "missed": 24,
+          "precision": 0,
+          "recall": 0,
+          "f1": 0
+        }
+      }
+    ]
+  }
+}

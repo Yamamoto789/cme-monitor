@@ -1,0 +1,43 @@
+# Private inputs, vendor software, local connections and recordings
+.env*
+.venv/
+.local-data/
+*.key
+*.pem
+*.p12
+*.pfx
+*.secret
+*.log
+*.zip
+*.whl
+*.msi
+*.pb
+*.proto
+*.dll
+*.dylib
+*.sqlite*
+*.db
+*.db-*
+*.cmelog
+*.csv
+*.jsonl
+*.ndjson
+*.parquet
+*.dbn*
+*.gz
+*.zst
+背景錄製匯出/
+
+# Generated pages, separate deployments, builds and caches
+/CME Monitor.html
+/*.html
+/cme-monitor-demo/
+/cme-online/
+/replay/*.js
+node_modules/
+target/
+bin/
+obj/
+__pycache__/
+*.py[cod]
+.DS_Store

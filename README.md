@@ -1,0 +1,87 @@
+# CME Monitor
+
+[訂單流 Live Demo](https://yamamoto789.github.io/cme-monitor-demo/) · [ES／NQ 逐單回放](https://yamamoto789.github.io/cme-monitor-demo/pulse/) · [ATAS X 橋接說明](atas-mbo-bridge/README.md)
+
+CME Monitor 是唯讀的訂單流分析工具。縮小主圖看 K 線，放大查看 Footprint。搭配成交量分佈（VRVP、FRVP）、CVD、掛單熱圖與 Smart DOM，可觀察關鍵價位附近的成交與流動性變化。
+
+**原始碼公開，尚未提供開源授權。** 本專案保留自有程式碼的權利，未另行授權修改、再發布或商用。第三方軟體與行情資料各自適用其提供者的條款。倉庫不包含交易帳密、私人行情、第三方 SDK 或 ATAS X 程式庫。
+
+## 選擇行情來源
+
+| 入口 | 資料與限制 |
+| --- | --- |
+| [網頁 Demo](https://yamamoto789.github.io/cme-monitor-demo/) | Binance USDⓈ-M 永續合約的公開成交與按價位彙總的深度（MBP）。無法直接得知單筆委託 ID 或排隊順位。 |
+| [ES／NQ 回放](https://yamamoto789.github.io/cme-monitor-demo/pulse/) | 合成的逐筆委託（MBO）範例，可逐步查看委託簿變化。網頁不提供 CME 即時行情。 |
+| ATAS X 橋接 | 讀取本機圖表的 MBO、成交與 ATAS 原生分類。NQ 毫秒版已做即時測試。微秒版已備妥，尚待實測。 |
+| Rithmic R \| Protocol API 直連 | 可獨立於 ATAS X 執行。Rust 版已做離線與本機回環測試。先前連上 Test 的是 Python 版。Paper Trading 正式直連尚待核准及驗證。 |
+
+冰山、掃單和停損連鎖是依可觀察資料辨識的候選事件。MBP 以成交和價位變化推估，MBO 可加入委託 ID 與順位。與 ATAS 分類的配對率衡量兩者的一致程度，無法證明交易者意圖。
+
+## 快速建置
+
+在倉庫根目錄執行。前端使用 Node.js 和 npm，以下步驟無須行情帳號或 Rithmic SDK。
+
+```sh
+npm ci
+npm run build
+npm run check
+node pack-ui.mjs --pages
+```
+
+以瀏覽器開啟產生的 `cme-monitor-demo/index.html`。開啟後會向 Binance 請求公開資料，能否載入取決於網路與所在地的服務可用性。建置不會部署網站。要製作本機 ES 歷史回放，可在有權使用 Databento 公開樣本的環境執行 `python3 replay/build.py --fetch`，由本機下載、核對摘要並產生 `CME Monitor.html`。
+
+### 離線驗證
+
+完成前端建置後可執行下列合成測試。Rust 訂單簿核心另需 Rust 穩定版與 Cargo，初次建置可能需要下載相依套件。
+
+```sh
+node test-feed-contract.cjs
+node replay/atas-dom-test.cjs
+node replay/atas-live-check-test.cjs
+node replay/mbp-nq-test.cjs
+node replay/mbp-signals-test.cjs
+node replay/mbp-mbo-compare-test.cjs
+node replay/depth-window-test.cjs
+node replay/price-axis-synthetic-test.cjs
+rust-core/cargo.sh test --locked
+```
+
+## 本機 CME 行情
+
+ATAS X 橋接與 Rithmic API 直連共用 Rust 閘道和本機介面。每次啟動使用一個來源，斷線時不自動切換。兩者都沒有下單功能，也不會把私人行情傳到公開 Demo。
+
+### 建置 Rust 閘道
+
+目前兩種模式編譯在同一個執行檔內。即使只執行橋接，**編譯時仍需自行取得 R | Protocol API 0.91.0.0 開發套件**。請將官方 ZIP 保存在倉庫之外。下列步驟適用於 macOS，需先完成前端建置並安裝 Rust、Python 3.13 和 Xcode Command Line Tools。將範例路徑換成自己的檔案位置。
+
+```sh
+sh setup.sh
+.venv/bin/python -m pip install grpcio-tools
+.venv/bin/python prepare_rithmic_sdk.py /path/to/RProtocolAPI.zip
+node pack-ui.mjs
+rust-gateway/cargo.sh build --release --locked
+rust-gateway/cargo.sh test --locked
+```
+
+初始化腳本會在本機虛擬環境下載 Python 相依套件與測試用的 async-rithmic wheel。準備程式會核對官方 ZIP 摘要並在本機產生描述檔。不同版本的 SDK 需先核對相容性。請勿提交 SDK、產生的協定檔、連線憑證或錄製檔。
+
+### ATAS X 橋接
+
+1. 依[橋接文件](atas-mbo-bridge/README.md)使用 .NET 10 和已安裝的 ATAS X 程式庫建置指標。
+2. 在已有 MBO 權限的圖表加入「CME Monitor - MBO 2」。若已有相容指標，可繼續使用。重載指標可能清除圖表上的即時累積值。
+3. 雙擊「開啟 ATAS X 行情.command」。預設合約為 NQH7，換月需手動指定與圖表一致的月份，例如 `./開啟\ ATAS\ X\ 行情.command M7 NQ`。
+
+橋接沿用 ATAS X 工作階段，不需再次登入 Rithmic，不錄製，也不回補斷線行情。
+
+### Rithmic API 直連
+
+雙擊「開啟 Rithmic 行情.command」，按 Enter 選擇 Rithmic Test，依提示輸入合約月份與開發帳密。只想檢查連線時，可執行「測試 Rithmic Test 行情.command」取樣 60 秒。Test 和正式即時行情分開驗證。
+
+只有完成 Conformance 審查、取得正式應用程式核准並確認行情權限後，才選擇 Paper Trading，使用核准的主機和應用程式名稱。能透過 ATAS X 看見 MBO，無法證明自製程式也有直連或同時登入的權限。直連不包含 ATAS 原生分類。
+
+## 原始碼導覽
+
+- [圖表與辨識](replay/src/) 包含 TypeScript 圖表、[MBP 規則](replay/src/mbp-signals.ts)、[MBO 分析](replay/src/mbo-lab.ts)與[ATAS 比對](replay/src/atas-audit.ts)。修改後執行 `npm run build` 產生 JavaScript。
+- [Rust 訂單簿](rust-core/)與[行情閘道](rust-gateway/)負責逐筆委託、成交配對、快照與本機行情傳輸。
+- [ATAS X 指標](atas-mbo-bridge/AtasBridge.cs)透過本機通訊端把資料交給閘道。
+- [BTC 永續深度服務](depth-service/README.md)和[macOS 背景錄製器](recorder/README.md)為獨立選用工具。後者使用 Binance 現貨資料。上述建置和離線測試不會安裝或啟動背景錄製。

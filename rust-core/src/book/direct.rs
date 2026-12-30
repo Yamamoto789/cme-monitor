@@ -1,0 +1,180 @@
+//! An order-only image has no independent MBP. Derive the depth and quotes
+//! from active IDs, reusing the same queue ordering and flow matcher.
+use super::*;
+
+#[derive(Default)]
+pub struct Direct {
+    prices: HashMap<u64, Price>,
+    mixed: HashSet<Price>,
+}
+impl Direct {
+    pub fn resting(&self, book: &Book, id: u64) -> Option<(Price, char, i64, Option<u64>)> {
+        let p = *self.prices.get(&id)?;
+        let o = book.levels.get(&p)?.orders.get(&id.to_string())?;
+        Some((p, o.side, o.qty, o.priority))
+    }
+
+    pub fn len(&self) -> usize {
+        self.prices.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.prices.is_empty()
+    }
+
+    // In CME1 the first batch includes any callbacks that overlapped image
+    // collection. Keep absolute sizes and prints, never classify the overlap.
+    pub fn baseline(&self, book: &mut Book) {
+        book.flow = Flow::default();
+        for level in book.levels.values_mut() {
+            for o in level.orders.values_mut() {
+                o.born = None;
+                o.initial = o.qty;
+            }
+        }
+    }
+
+    // The caller discards the entire book on failure. Deletes are idempotent
+    // because the subscription overlaps the initial snapshot.
+    pub fn apply(
+        &mut self,
+        book: &mut Book,
+        id: u64,
+        row: Option<(Price, char, i64, Option<u64>)>,
+        now: f64,
+    ) -> bool {
+        if id == 0 {
+            return false;
+        }
+        let key = id.to_string();
+        let old = self.prices.get(&id).copied();
+        if let Some(p) = old {
+            if row.is_none_or(|r| r.0 != p) {
+                let level = book.levels.get_mut(&p).unwrap();
+                let o = level.orders.remove(&key).unwrap();
+                if row.is_none() {
+                    book.flow
+                        .cut(p, &key, o.qty, o.side, now, o.born, o.initial);
+                }
+                if level.orders.is_empty() {
+                    book.levels.remove(&p);
+                    book.depth.remove(&p);
+                    self.mixed.remove(&p);
+                } else {
+                    let depth = book.depth.get_mut(&p).unwrap();
+                    depth.1 -= o.qty;
+                    if self.mixed.contains(&p) {
+                        let side = level.orders.values().next().unwrap().side;
+                        if level.orders.values().all(|x| x.side == side) {
+                            self.mixed.remove(&p);
+                            depth.0 = side;
+                        }
+                    }
+                }
+                self.prices.remove(&id);
+            }
+        }
+        let Some((p, side, qty, priority)) = row else {
+            return true;
+        };
+        if !(1..40_000_000).contains(&p)
+            || !matches!(side, 'A' | 'B')
+            || !(1..=100_000_000).contains(&qty)
+            || (self.len() >= 100_000 && old.is_none())
+        {
+            return false;
+        }
+        let level = book.levels.entry(p).or_insert_with(|| Level {
+            ack: true,
+            ready: true,
+            ..Default::default()
+        });
+        let depth = book.depth.entry(p).or_insert((side, 0));
+        // A passive order can disappear after the first order on the
+        // opposite side arrives. Only publish once that transition settles.
+        if depth.0 != side {
+            self.mixed.insert(p);
+        }
+        let prior = level.orders.get(&key).map_or(0, |o| o.qty);
+        if !book.image || old.is_some_and(|v| v != p) {
+            if prior != 0 {
+                return false;
+            }
+            level.ordinal += 1;
+            level.orders.insert(
+                key,
+                Order {
+                    side,
+                    qty,
+                    priority,
+                    born: None,
+                    initial: qty,
+                    ordinal: level.ordinal,
+                },
+            );
+        } else {
+            let u = Update {
+                seq: 0,
+                action: if prior == 0 { 1 } else { 2 },
+                id: key,
+                side: Some(side),
+                size: Some(qty),
+                priority,
+            };
+            if !level.apply(p, u, now, &mut book.flow) {
+                return false;
+            }
+        }
+        depth.1 += qty - prior;
+        self.prices.insert(id, p);
+        true
+    }
+    pub fn finish(&self, book: &mut Book, now: f64) -> bool {
+        let bid = book
+            .depth
+            .iter()
+            .rev()
+            .find(|(_, v)| v.0 == 'B')
+            .map(|(&p, _)| p);
+        let ask = book.depth.iter().find(|(_, v)| v.0 == 'A').map(|(&p, _)| p);
+        let (Some(b), Some(a)) = (bid, ask) else {
+            return false;
+        };
+        if b >= a || !self.mixed.is_empty() {
+            return false;
+        }
+        book.quote('B', b);
+        book.quote('A', a);
+        book.flow.expire(now);
+        book.image = true;
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn image_has_no_flow_and_updates_use_passive_id() {
+        let mut b = Book::default();
+        let mut d = Direct::default();
+        for (id, p, s, q, prio) in [
+            (1, 400, 'B', 2, 3),
+            (2, 401, 'A', 3, 9),
+            (3, 401, 'A', 1, 4),
+        ] {
+            assert!(d.apply(&mut b, id, Some((p, s, q, Some(prio))), 1.));
+        }
+        assert!(d.finish(&mut b, 1.));
+        assert!(b.view(0).events.is_empty());
+        assert_eq!(b.rows()[0], (401, 'A', 4, Some(2), Some(vec![1, 3])));
+        b.trade(1000, 401, 2, 'B', "2", 1.);
+        assert!(d.apply(&mut b, 2, Some((401, 'A', 1, Some(9))), 1.01));
+        assert_eq!(b.view(0).pairs, 1);
+        assert!(d.apply(&mut b, 2, Some((402, 'A', 1, Some(10))), 1.1));
+        assert!(d.apply(&mut b, 3, None, 1.2));
+        assert!(d.apply(&mut b, 3, None, 1.2));
+        assert!(d.finish(&mut b, 1.3));
+        assert_eq!(b.view(0).bbo[&'A'], 402);
+        assert_eq!(d.len(), 2);
+    }
+}
