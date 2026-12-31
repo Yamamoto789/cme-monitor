@@ -68,6 +68,22 @@ rust-gateway/target/release/cme-gateway atas --atas-root NQ --contract H7 --audi
 
 面板採滾動時間範圍，精確計分以 `stats` 為準。
 
+### 連續觀察一個時段
+
+長時段模式沿用同一個閘道和隔離分頁。需要已連線的 ATAS X 圖表、相符的合約、Chrome 和可供 Node 載入的 Playwright。會占用本機唯一的 MBO 橋接，請勿同時開另一個行情頁。以下例子每 30 秒結算一次，最多觀察 24 小時。可用 Ctrl+C 提早停止。
+
+```sh
+rust-gateway/target/release/cme-gateway atas --atas-root NQ --contract H7 --audit --seconds 30 --session-seconds 86400
+```
+
+- `--seconds` 為計分區間，連續模式可設 10 至 600 秒。`--session-seconds` 含暖機和中斷等待，至少比區間多 130 秒，最長 100,800 秒。從程式啟動計時，不會依假日、時區或合約自動調整，休眠期間無法取得的資料不回補。
+- 每段先暖機 120 秒，並等基準建立滿 1 秒，再留 6 秒給延遲標註。每個完整區間含起點、不含終點。跨邊界事件各依結束時刻歸屬，不跨區間配對，可能低估接近邊界的吻合率。斷線、基準重置或超出保留時限後不沿用未完成的區間。已結算的數字保留。分頁只保留計分所需的歷史。
+- `SESSION` 行是由啟動至當時的**累計摘要**，不要把多行相加。`phase=finished` 表示已到時間上限。`wallSeconds` 是經過時間，`scoredSeconds` 是納入三路比對的秒數。`sampled`、`offline`、`warmup` 和 `expired` 是約每秒檢查一次的樣本數。休眠或負載過高時樣本數不等於秒數。`segments` 按偵測器的段落計數，可能多於 WebSocket 重連數。
+- `windows` 記錄完整區間數。`eligible` 只計區間內觀察到主動 ID 和 ATAS 分類計數都增加的區間，無法據此斷定每一筆都收到標註。`withoutActive` 和 `withoutLabels` 可能重疊。未能比較的區間在 `excluded` 按類別另列三路事件數，不列入吻合率。沒有有效區間時以失敗狀態結束。
+- `stats` 中 `counts`、`hits`、`exact` 的順序與限時比對相同。`shifted` 把參照時間在區間內循環向後移 5 秒，使用相同的配對準則作對照。時間平移不能證明訊號有預測能力。沒有參照樣本時不報百分比。
+- `latest` 和 `peaks` 為目前值和觀測峰值。CPU 與 RSS（KiB）取自閘道程序，heap（位元組）只含分頁 JS。age（毫秒）是委託來源距今時間。frameP99（毫秒）是面板最近最多 256 個有效批次的最舊包至下一幀估計，峰值取樣不能當成整日 P99。超窗批次另列於 over。
+- 程式只在本機輸出統計，不寫逐筆或委託簿檔案。若需要本機報告，僅保留 `SESSION` 摘要，請勿提交到 Git 或放上 Pages。
+
 ## 資料與中斷
 
 - 指標以公開 SubscribeMarketByOrderData、MarketByOrders、OnMarketByOrdersChanged 和 OnNewTrade 讀取資料。只連目前使用者的 Library/Caches/CmeMonitorAtas/mbo.sock。無交易功能、無額外帳密，禁止此模式使用錄製與檔案回放。網頁透過帶隨機權杖的 loopback 取得彙總資料，不含委託 ID。既有 NQ Depth MCP Bridge 是另一個程式，仍有自己的按價位取樣快取。

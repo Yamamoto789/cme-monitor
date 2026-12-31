@@ -7,6 +7,7 @@ node pack-ui.mjs
 node test-feed-contract.cjs
 node replay/atas-dom-test.cjs
 node replay/atas-live-check-test.cjs
+node replay/atas-session-test.cjs
 node replay/mbp-nq-test.cjs
 node replay/price-axis-synthetic-test.cjs replay/footprint.js
 rust-core/cargo.sh test --no-default-features --locked --offline

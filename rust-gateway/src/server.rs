@@ -297,12 +297,18 @@ pub async fn serve(mut args: Args, credentials: Option<Login>, html: String) -> 
     let memory = tokio::spawn(push::memory(a.clone()));
     if a.args.mode == Mode::UiTest || a.args.audit {
         let mut child = Command::new("node")
-            .arg(if a.args.audit {
+            .arg(if a.args.session_seconds.is_some() {
+                "replay/atas-session.cjs"
+            } else if a.args.audit {
                 "replay/atas-live-check.cjs"
             } else {
                 "replay/rithmic-test.cjs"
             })
             .env("CME_SAMPLE_SECONDS", a.args.seconds.to_string())
+            .env(
+                "CME_SESSION_SECONDS",
+                a.args.session_seconds.unwrap_or(0).to_string(),
+            )
             .env("RIT_ENGINE", "rust")
             .env("CME_REPLAY", if a.args.file.is_some() { "1" } else { "0" })
             .stdin(Stdio::piped())
@@ -329,7 +335,7 @@ pub async fn serve(mut args: Args, credentials: Option<Login>, html: String) -> 
                         break;
                     }
                     let s=a.session.lock().unwrap();
-                    let timeout = if a.args.audit { a.args.seconds + 300 } else { 30 };
+                    let timeout = if a.args.audit { a.args.session_seconds.unwrap_or(a.args.seconds) + 300 } else { 30 };
                     if s.last.elapsed()>Duration::from_secs(90) || s.error || (browser.is_some() && start.elapsed()>Duration::from_secs(timeout)){break}
                 }
             }

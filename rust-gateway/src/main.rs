@@ -61,6 +61,9 @@ struct Args {
     /// Run the local ATAS comparison in a disposable browser, printing aggregates only.
     #[arg(long)]
     audit: bool,
+    /// Observe consecutive, non-overlapping ATAS audit windows for this many wall seconds.
+    #[arg(long, requires = "audit")]
+    session_seconds: Option<u64>,
     #[arg(long)]
     record: Option<std::path::PathBuf>,
     #[arg(long)]
@@ -101,6 +104,14 @@ impl Args {
     fn validate(&mut self) -> Result<()> {
         if self.audit && (self.mode != Mode::Atas || !(1..=900).contains(&self.seconds)) {
             return Err("--audit 僅供本機 ATAS 比對，計分時間為 1 至 900 秒");
+        }
+        if let Some(duration) = self.session_seconds {
+            if !self.audit
+                || !(10..=600).contains(&self.seconds)
+                || !(self.seconds + 130..=100_800).contains(&duration)
+            {
+                return Err("連續比對每段 10 至 600 秒，總時間須另留 130 秒暖機，最長 28 小時");
+            }
         }
         if self.login == Login::Paper
             && (self.host.is_empty() || self.app.trim().is_empty() || self.mode != Mode::Live)

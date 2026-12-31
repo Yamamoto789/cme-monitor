@@ -56,7 +56,8 @@ function readAudit(goal){
     }
     const tape=r.trades.filter(t=>t.ms>=from&&t.ms<=to);
     result.trades=tape.length;
-    result.completeTape=r.trades.length<60000||r.trades[0].ms<=from;
+    // A rolling eviction can cut through the first millisecond of the window.
+    result.completeTape=r.trades.length<60000||r.trades[0].seq===1||r.trades[0].ms<from;
     if(result.completeTape){
       // Diagnostic only. Group adjacent same-side prints within one receive
       // millisecond, without access to either reference, IDs or future prints.

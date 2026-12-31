@@ -158,6 +158,28 @@ fn host_and_paper_guards() {
 }
 #[test]
 fn audit_is_bounded_and_local_only() {
+    for (window, duration, valid) in [
+        ("10", "139", false),
+        ("10", "140", true),
+        ("9", "140", false),
+        ("600", "100800", true),
+        ("601", "100800", false),
+        ("60", "100801", false),
+    ] {
+        let mut args = Args::parse_from([
+            "cme",
+            "atas",
+            "--contract",
+            "H7",
+            "--audit",
+            "--seconds",
+            window,
+            "--session-seconds",
+            duration,
+        ]);
+        assert_eq!(args.validate().is_ok(), valid);
+    }
+    assert!(Args::try_parse_from(["cme", "atas", "--session-seconds", "600"]).is_err());
     for (mode, seconds, ok) in [
         ("atas", "0", false),
         ("atas", "1", true),
