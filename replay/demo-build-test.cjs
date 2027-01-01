@@ -16,7 +16,7 @@ for (const page of [chart, pulse]) {
 assert.match(chart,/const LiveScenarios=/);
 assert.match(chart,/const livePanel=/);
 assert.match(chart,/const LiveForward\s*=/);
-for(const id of ['forwardPanel','forward10','forward30','forward60','forward300','forwardSide','forwardReset','controlPanel','controlRows','controlDiff'])
+for(const id of ['forwardPanel','forward10','forward30','forward60','forward300','forwardSide','forwardReset','controlPanel','controlRows','controlDiff','pairPanel','pairRows','crossRows','scenarioPreview'])
   assert.equal(chart.split('id="'+id+'"').length,2);
 assert.equal(chart.match(/id="scenarioPanel"/g)?.length,1);
 for(const k of ['breakout','falseBreak','defense','continuation','reversal','vacuum','stopReversal'])

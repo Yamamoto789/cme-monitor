@@ -12,7 +12,9 @@ class El{
 }
 const ids={},$=id=>ids[id]??=new El(),calls=[],opened=[];
 let now=1800000000000,watch,events=[],hints=[];
+const pass={keep:true,reason:'測試通過',facts:[]};
 const core={
+  screen(){return pass},
   trade(...args){calls.push(['trade',...args])},
   hint(...args){calls.push(['hint',...args])},
   depth(...args){calls.push(['depth',...args])},
@@ -44,14 +46,16 @@ depth(now-100);assert.equal(by('depth').length,1,'a duplicate capture does not a
 depth();now+=100;depth();
 assert.deepEqual(by('trade')[0].slice(2),[1001,.5,1]);
 assert.equal(by('hint').length,1);assert.deepEqual(by('hint')[0].slice(2),['iceberg',1001,-1]);
-const signal={kind:'breakout',dir:1,price:1001,level:1000,evidence:['主動買入','跨價成交'],id:'test'};
+const signal={decision:pass,kind:'breakout',dir:1,price:1001,level:1000,evidence:['主動買入','跨價成交'],id:'test'};
 events=[{...signal,ts:now,phase:'forming'}];now+=100;depth();
 assert.match($('scenarioList').textContent,/形成中/);
 assert.match($('scenarioDetail').textContent,/100\.1.*主動買入/);
 const text=[];
 const chart=new Proxy({measureText:()=>({width:88}),fillText:(s,x,y)=>text.push({s,x,y})},{get:(o,k)=>o[k]??(()=>{})});
 const g={span:1000,edge:360,bottom:180,x:()=>300,y:p=>p===100?90:999};
-livePanel.paint(chart,g);assert.match(text[0].s,/↑ 有效突破/);assert.match(text[1].s,/形成中 · 100.0/);
+$('scenarioPreview').checked=false;livePanel.paint(chart,g);
+assert.equal(text.length,0,'forming is opt-in');
+$('scenarioPreview').checked=true;livePanel.paint(chart,g);assert.match(text[0].s,/↑ 有效突破/);assert.match(text[1].s,/形成中 · 100.0/);
 assert.equal(livePanel.at(text[1]),'test');
 const id=livePanel.at(text[0]);assert.equal(id,'test');livePanel.select(id,true);assert.equal(opened.length,1);
 events=[{...signal,ts:now,phase:'confirmed'}];now+=100;depth();
@@ -192,6 +196,10 @@ assert.match($('controlDiff').textContent,/尚無可比樣本/);
 filter.value='breakout';filter.onchange();
 assert.deepEqual(baseline(0).slice(1,4),['1 / 1','100.0%','+1.0']);
 assert.match($('controlDiff').textContent,/0.0 百分點.*0.0 跳/);
+const grouped=id=>$(id).children.map(el=>el.children[1].textContent);
+assert.deepEqual(grouped('pairRows'),['1 / 1','1 / 1','—']);
+assert.deepEqual(grouped('crossRows'),['1 / 1','1 / 1','—']);
+assert.match($('pairNote').textContent,/都需有已驗樣本/);
 assert.equal($('scenarioList').children.length,1);
 side.value='-1';side.onchange();
 for(let i=0;i<3;i++)assert.equal(baseline(i)[1],'—');
@@ -203,3 +211,32 @@ assert.match(baseline(2)[4],/排除 0/);
 $('forward10').onclick();assert.equal(baseline(0)[1],'—');
 mbpPanel.close();
 console.log('PASS matched warm-up, independent controls, direction, scenario, deadline, gap and manual reset');
+
+// A skipped signal that would have won must remain visible in the comparison.
+mbpPanel.open(r);now+=1000;events=[];depth();
+for(let i=0;i<120;i++)comparisonFrame(500);
+const blocked={keep:false,reason:'掛單阻擋',facts:['未追價']};
+core.screen=()=>blocked;
+events=[{...signal,decision:blocked,id:'blocked',ts:now+500,price:20002,phase:'confirmed'}];
+comparisonFrame(500,2);
+assert.match($('scenarioList').textContent,/已略過/);
+assert.match($('scenarioDetail').textContent,/略過 · 掛單阻擋/);
+text.length=0;livePanel.paint(chart,g);assert.equal(text.length,0);
+for(let i=0;i<20;i++)comparisonFrame(500,4);
+assert.deepEqual(grouped('pairRows'),['1 / 1','—','1 / 1']);
+assert.deepEqual(grouped('crossRows'),['1 / 1','—','1 / 1']);
+assert.equal(baseline(0)[1],'—');
+assert.doesNotMatch($('pairNote').textContent,/百分點/);
+comparisonFrame(500,4,true);
+for(let i=0;i<20;i++)comparisonFrame(500,3);
+assert.deepEqual(grouped('pairRows'),['1 / 2','0 / 1','1 / 1']);
+assert.match($('pairNote').textContent,/-50.0 個百分點/);
+filter.value='defense';filter.onchange();
+assert.deepEqual(grouped('pairRows'),['—','—','—']);
+assert.equal(grouped('crossRows')[2],'1 / 1');
+side.value='-1';side.onchange();assert.equal(grouped('crossRows')[2],'—');
+side.value='';side.onchange();filter.value='';filter.onchange();
+$('forwardReset').onclick();$('forwardReset').onclick();
+for(const id of ['pairRows','crossRows'])assert.deepEqual(grouped(id),['—','—','—']);
+mbpPanel.close();
+console.log('PASS skipped winners, retained losers, directional and scenario filters, no marks and no false improvement');

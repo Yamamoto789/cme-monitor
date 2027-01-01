@@ -206,7 +206,7 @@ function forwardBook(blank){
     LiveScenarios.create=()=>({reset(){},depth(){},trade(){},hint(){},events(){
       if(!once)return [];
       once=false;
-      return [{kind:'reversal',id:'short',dir:-1,phase:'confirmed',price:100000,level:100000,ts:Date.now(),evidence:[]}];
+      return [{decision:{keep:true,reason:'測試通過',facts:[]},kind:'reversal',id:'short',dir:-1,phase:'confirmed',price:100000,level:100000,ts:Date.now(),evidence:[]}];
     }});
     livePanel.open('ATAS X · MBO',1,false)`);
   // First capture has no eligible print. Arm the test signal on the next depth frame.

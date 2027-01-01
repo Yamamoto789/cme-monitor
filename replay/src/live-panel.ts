@@ -32,12 +32,6 @@ const livePanel=(()=>{
   const count=(v:Result)=>v.wins+v.losses+v.flat;
   const ratio=(v:Result)=>count(v)?(100*v.wins/count(v)).toFixed(1)+'%':'—';
   const mean=(value:number,n:number)=>n?(value>0?'+':'')+(value/n).toFixed(1):'—';
-  function aggregate(parts:Result[]){
-    return parts.reduce<Result>((v,p)=>{
-      v.wins+=p.wins;v.losses+=p.losses;v.flat+=p.flat;v.pending+=p.pending;v.excluded+=p.excluded;
-      v.sum+=p.sum;v.mfe+=p.mfe;v.mae+=p.mae;return v;
-    },{wins:0,losses:0,flat:0,pending:0,excluded:0,sum:0,mfe:0,mae:0});
-  }
   function cell(el:HTMLElement,value:string,move=0){
     const span=document.createElement('span');
     span.textContent=value;
@@ -47,23 +41,45 @@ const livePanel=(()=>{
   function disarm(now:number){
     if(armedUntil&&now>=armedUntil){armedUntil=0;reset.textContent='歸零'}
   }
+  function drawResult(body:HTMLElement,label:string,p:Result){
+    const n=count(p),row=document.createElement('div');
+    cell(row,label);cell(row,n?p.wins+' / '+n:'—');cell(row,ratio(p));cell(row,mean(p.sum,n),p.sum);
+    const note=document.createElement('small');
+    note.textContent='待驗 '+p.pending+' · 排除 '+p.excluded+' · 持平 '+p.flat;
+    row.append(note);body.append(row);
+  }
+  function drawPair(body:HTMLElement,note:HTMLElement,{all,kept,rejected}:LiveForwardPair){
+    body.replaceChildren();
+    drawResult(body,'篩選前',all);drawResult(body,'保留',kept);drawResult(body,'略過',rejected);
+    const n=count(all),k=count(kept),r=count(rejected);
+    const keptShare=n?'已驗保留率 '+(100*k/n).toFixed(1)+'%':'等待結算';
+    if(!k||!r){
+      note.textContent=keptShare+' · 保留與略過都需有已驗樣本才能比較。';
+      return;
+    }
+    const pp=(kept.wins/k-all.wins/n)*100,ticks=kept.sum/k-all.sum/n;
+    note.textContent=keptShare+' · 保留比篩選前 '+mean(pp,1)+' 個百分點，平均 '+mean(ticks,1)+' 跳。'+
+      (Math.min(k,r)<30?'分組不足 30 筆，僅供觀察。':'');
+  }
   let comparisonKey='';
   function updateComparison(kind:LiveKind|'',dir?:1|-1){
     const stats=comparison.rows(selected.sec,kind||undefined,dir);
-    const key=JSON.stringify([selected.sec,dir,kind,stats]);
+    const paired=comparison.paired(selected.sec,kind||undefined,dir),cross=comparison.pricePaired(selected.sec,dir);
+    const key=JSON.stringify([selected.sec,dir,kind,stats,paired,cross]);
     if(key===comparisonKey)return;
     comparisonKey=key;
-    const joint=aggregate(stats.joint),groups=[joint,stats.random,stats.price];
+    $('pairState').textContent=selected.label+' · '+(stats.ready?'觀察中':'待滿 60 秒');
+    $('pairLabel').textContent=kind?labels[kind]:'七種情境合計';
+    drawPair($('pairRows'),$('pairNote'),paired);
+    drawPair($('crossRows'),$('crossNote'),cross);
+    const joint=forwardTotals(stats.joint),groups=[joint,stats.random,stats.price];
     const names=[kind?labels[kind]:'聯合識別','隨機時點','價格突破'];
     const body=$('controlRows'),diff=$('controlDiff');
     body.replaceChildren();diff.replaceChildren();
     $('controlState').textContent=selected.label+' · '+(stats.ready?'觀察中':'待滿 60 秒');
     for(const [i,p] of groups.entries()){
-      const n=count(p),row=document.createElement('div');
-      cell(row,names[i]);cell(row,n?p.wins+' / '+n:'—');cell(row,ratio(p));cell(row,mean(p.sum,n),p.sum);
-      const note=document.createElement('small');
-      note.textContent='待驗 '+p.pending+' · 排除 '+p.excluded+' · 持平 '+p.flat;
-      row.append(note);body.append(row);
+      const n=count(p);
+      drawResult(body,names[i],p);
       if(!i)continue;
       const m=count(joint),line=document.createElement('div');
       cell(line,'對比'+names[i]);
@@ -84,7 +100,7 @@ const livePanel=(()=>{
     updateComparison(kind,dir);
     const data=horizons.map(h=>{
       const parts=forward.rows(h.sec,kind||undefined,dir);
-      const total=aggregate(parts);
+      const total=forwardTotals(parts);
       return {h,total,parts};
     });
     const key=JSON.stringify([kind,dir,selected.sec,data.map(d=>d.parts)]);
@@ -145,11 +161,11 @@ const livePanel=(()=>{
     if(!focus)return;
     for(const s of items){
       const btn=document.createElement('button');
-      btn.dataset.side=s.dir===1?'up':'down';btn.dataset.phase=s.phase;
+      btn.dataset.side=s.dir===1?'up':'down';btn.dataset.phase=s.decision?.keep===false?'filtered':s.phase;
       btn.setAttribute('aria-pressed',String(s===focus));
       const title=document.createElement('b'),px=document.createElement('span'),state=document.createElement('small');
       title.textContent=(s.dir===1?'↑ ':'↓ ')+name(s);
-      px.textContent=fmtPrice(s.level);state.textContent=phase[s.phase];
+      px.textContent=fmtPrice(s.level);state.textContent=s.decision?.keep===false?'已略過':phase[s.phase];
       btn.title=stamp(s.ts)+' UTC · '+s.evidence.join(' · ');
       btn.append(title,px,state);btn.onclick=()=>select(s.id);list.append(btn);
     }
@@ -157,7 +173,9 @@ const livePanel=(()=>{
     const levelName=focus.kind==='continuation'?'回撤失效位':focus.kind==='reversal'?'極值':'參考位';
     caption.textContent=stamp(focus.ts)+' UTC · '+source+' · '+levelName+' '+fmtPrice(focus.level)+' · 成交價 '+fmtPrice(focus.price);
     detail.append(caption);
-    for(const fact of focus.evidence){
+    const verdict=focus.decision;
+    const reasons=verdict?[(verdict.keep?'通過 · ':'略過 · ')+verdict.reason,...verdict.facts]:[];
+    for(const fact of [...reasons,...focus.evidence]){
       const line=document.createElement('div');line.textContent=fact;detail.append(line);
     }
   }
@@ -227,11 +245,14 @@ const livePanel=(()=>{
     hints();
     engine.depth(now,bids,asks,levels);
     forward.advance(now);
-    comparison.advance(now);
+    const detector=engine;
+    comparison.advance(now,d=>detector.screen(d).keep);
     const events=engine.events();
     let opened=false;
     for(const e of events)if(tradeAt&&e.ts===now&&e.phase==='confirmed'){
-      forward.signal(e);comparison.signal(e);opened=true;
+      const keep=e.decision?.keep===true;
+      comparison.candidate(e,keep);opened=true;
+      if(keep){forward.signal(e);comparison.signal(e)}
     }
     updateStats(now,opened);
     const next=events.filter(e=>e.ts>=since&&e.ts<=now&&now-e.ts<=60000)
@@ -246,7 +267,8 @@ const livePanel=(()=>{
   function paint(c:Ctx,g:PlotView){
     hits=[];
     if(!marks.checked||!engine||r.continuous&&!r.follow)return;
-    const visible=rows().slice(0,6).filter(s=>s.phase!=='invalidated');
+    const visible=rows().filter(s=>s.phase==='confirmed'&&s.decision?.keep||
+      s.phase==='forming'&&$('scenarioPreview').checked).slice(0,6);
     const active=visible.find(s=>s.id===chosen);
     if(active)visible.unshift(...visible.splice(visible.indexOf(active),1));
     if(!visible.length||g.edge<120||g.bottom<56)return;
@@ -337,5 +359,6 @@ const livePanel=(()=>{
   const at=(p:Point)=>hits.find(h=>p.x>=h.x&&p.x<=h.x+h.w&&Math.abs(p.y-h.y)<=half)?.id;
   filter.onchange=()=>{chosen='';render();updateStats(Date.now(),true);repaint()};
   marks.onchange=repaint;
+  $('scenarioPreview').onchange=repaint;
   return {open,close,clear,expire,trade,hint,ready,depth,paint,select,at,instrument};
 })();

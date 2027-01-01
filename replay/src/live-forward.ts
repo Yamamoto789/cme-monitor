@@ -10,12 +10,22 @@ interface LiveForwardRow<K extends string=LiveKind> {
 /** One confirmed signal. step is the next horizon to settle. hi and lo lag behind the shared extremes. */
 interface LiveForwardTrack<K extends string> {rows:LiveForwardRow<K>[];dir:1|-1;ts:number;price:number;hi:number;lo:number;step:number}
 
+/** Totals of several rows added up. */
+type LiveForwardTotals=Omit<LiveForwardRow,'kind'>;
+/** The same samples split by what the gate said when each one started. all is always kept plus rejected. */
+interface LiveForwardPair {all:LiveForwardTotals;kept:LiveForwardTotals;rejected:LiveForwardTotals}
+
 type ForwardEvent<K extends string>=Pick<LiveSignal,'id'|'phase'|'ts'|'price'|'dir'>&{kind:K};
 const forwardKinds:LiveKind[]=['breakout','falseBreak','defense','continuation','reversal','vacuum','stopReversal'];
+const forwardFields=['wins','losses','flat','pending','excluded','sum','mfe','mae'] as const;
+function forwardTotals(parts:LiveForwardTotals[]):LiveForwardTotals{
+  const out={wins:0,losses:0,flat:0,pending:0,excluded:0,sum:0,mfe:0,mae:0};
+  for(const p of parts)for(const f of forwardFields)out[f]+=p[f];
+  return out;
+}
 
 function forwardScorer<K extends string>(kinds:readonly K[]){
   const HORIZONS=[10,30,60,300],FRESH=3000,LIMIT=512;
-  const FIELDS=['wins','losses','flat','pending','excluded','sum','mfe','mae'] as const;
   const BOTH=[1,-1] as const;
 
   // One entry per kind and direction, each with one row per horizon.
@@ -105,7 +115,7 @@ function forwardScorer<K extends string>(kinds:readonly K[]){
         const out=empty(k);
         for(const d of BOTH){
           const row=dir&&d!==dir?undefined:totals.get(k+d)?.[step];
-          if(row)for(const f of FIELDS)out[f]+=row[f];
+          if(row)for(const f of forwardFields)out[f]+=row[f];
         }
         return out;
       });
@@ -113,11 +123,16 @@ function forwardScorer<K extends string>(kinds:readonly K[]){
   };
 }
 
-// All three comparison groups share a clock and a 60 s eligibility window.
+// All comparison groups share a clock and a 60 s eligibility window.
 // The regular forward panel still counts signals from the detector's own warm-up.
 type ControlKind='random'|'price';
+type GateGroup='kept'|'rejected';
 function liveComparison(random:()=>number=Math.random){
   const joint=forwardScorer(forwardKinds),controls=forwardScorer<ControlKind>(['random','price']);
+  // Both gate groups share one scorer, so an id belongs to the group of its first delivery at every horizon.
+  const groups:GateGroup[]=['kept','rejected'];
+  const gated=forwardScorer(groups.flatMap(g=>forwardKinds.map(k=>`${g}:${k}` as const)));
+  const gatedPrice=forwardScorer(groups),scorers=[joint,controls,gated,gatedPrice];
   const warm=60000,period=10000,cooldown=15000;
   const bins:{sec:number;high:number;low:number}[]=[];
   let start:number|undefined,last=0,lastTs=-Infinity,clock=-Infinity;
@@ -130,7 +145,7 @@ function liveComparison(random:()=>number=Math.random){
     side=random()<.5?1:-1;
   }
   function gap(){
-    joint.gap();controls.gap();
+    for(const s of scorers)s.gap();
     bins.length=0;start=undefined;lastTs=clock=nextBuy=nextSell=-Infinity;
     upper=-Infinity;lower=due=Infinity;prevSide=0;changed=ready=false;
   }
@@ -143,7 +158,7 @@ function liveComparison(random:()=>number=Math.random){
     if(!Number.isFinite(ts)||!Number.isSafeInteger(price)||price<=0)return gap();
     tick(ts);
     if(start===undefined){start=ts;plan(start+warm)}
-    joint.trade(ts,price);controls.trade(ts,price);
+    for(const s of scorers)s.trade(ts,price);
     last=price;lastTs=ts;changed=true;
     const sec=Math.floor((ts-start)/1000),bin=bins.at(-1);
     if(bin?.sec===sec){
@@ -159,9 +174,11 @@ function liveComparison(random:()=>number=Math.random){
   function add(kind:ControlKind,ts:number,dir:1|-1){
     controls.signal({kind,ts,dir,phase:'confirmed',id:String(++serial),price:last});
   }
-  function advance(ts:number){
+  /** priceGate is asked once per price breakout, at the moment it triggers. Without it pricePaired stays empty. */
+  function advance(ts:number,priceGate?:(dir:1|-1)=>boolean){
     if(!Number.isFinite(ts))return gap();
-    tick(ts);joint.advance(ts);controls.advance(ts);
+    tick(ts);
+    for(const s of scorers)s.advance(ts);
     ready=start!==undefined&&lastTs-start>=warm;
     if(!ready)return;
     // Pre-drawn time and direction. Use the first eligible book after the
@@ -173,20 +190,39 @@ function liveComparison(random:()=>number=Math.random){
     if(!changed)return;
     changed=false;
     const cross=last>=upper+2?1:last<=lower-2?-1:0;
-    if(cross!==prevSide){
-      if(cross===1&&ts>=nextBuy){add('price',ts,1);nextBuy=ts+cooldown}
-      if(cross===-1&&ts>=nextSell){add('price',ts,-1);nextSell=ts+cooldown}
-      prevSide=cross;
-    }
+    if(cross===prevSide)return;
+    prevSide=cross;
+    if(!cross||ts<(cross>0?nextBuy:nextSell))return;
+    add('price',ts,cross);
+    if(cross>0)nextBuy=ts+cooldown;else nextSell=ts+cooldown;
+    // Asked last, so the gate can never change the baseline.
+    if(priceGate)gatedPrice.signal({kind:priceGate(cross)?'kept':'rejected',ts,dir:cross,phase:'confirmed',id:String(serial),price:last});
   }
   function signal(s:LiveSignal){
     if(ready&&s.ts===clock)joint.signal(s);
+  }
+  /** Call after advance(ts) for every confirmed signal. keep is the gate's answer now. Later answers are ignored. */
+  function candidate(s:LiveSignal,keep:boolean){
+    if(ready&&s.ts===clock)gated.signal({...s,kind:`${keep?'kept':'rejected'}:${s.kind}`});
+  }
+  function pair(total:(group:GateGroup)=>LiveForwardTotals[]):LiveForwardPair{
+    const kept=forwardTotals(total('kept')),rejected=forwardTotals(total('rejected'));
+    return {all:forwardTotals([kept,rejected]),kept,rejected};
+  }
+  function paired(seconds:number,kind?:LiveKind,dir?:1|-1){
+    return pair(g=>(kind?[kind]:forwardKinds).flatMap(k=>gated.rows(seconds,`${g}:${k}`,dir)));
+  }
+  function pricePaired(seconds:number,dir?:1|-1){
+    return pair(g=>gatedPrice.rows(seconds,g,dir));
   }
   function rows(seconds:number,kind?:LiveKind,dir?:1|-1){
     const [randomRow,price]=controls.rows(seconds,undefined,dir);
     return {ready,joint:joint.rows(seconds,kind,dir),random:randomRow,price};
   }
-  return {trade,advance,signal,rows,gap,reset(){gap();joint.reset();controls.reset();serial=0}};
+  return {
+    trade,advance,signal,candidate,rows,paired,pricePaired,gap,
+    reset(){gap();for(const s of scorers)s.reset();serial=0}
+  };
 }
 const LiveForward={create:()=>forwardScorer(forwardKinds),compare:liveComparison};
 if(typeof module!=='undefined')module.exports=LiveForward;

@@ -207,6 +207,13 @@ interface DeskElements {
   forward300:HTMLButtonElement;
   forwardCounts:HTMLDivElement;
   forwardRange:HTMLDivElement;
+  pairPanel:HTMLDetailsElement;
+  pairState:HTMLSpanElement;
+  pairLabel:HTMLDivElement;
+  pairRows:HTMLDivElement;
+  pairNote:HTMLDivElement;
+  crossRows:HTMLDivElement;
+  crossNote:HTMLDivElement;
   controlPanel:HTMLDetailsElement;
   controlState:HTMLSpanElement;
   controlRows:HTMLDivElement;
@@ -214,6 +221,7 @@ interface DeskElements {
   controlNote:HTMLDivElement;
   forwardKinds:HTMLDivElement;
   forwardNote:HTMLDivElement;
+  scenarioPreview:HTMLInputElement;
   flowFilters:HTMLDivElement;
   flowScope:HTMLDivElement;
   flowEvidence:HTMLDivElement;

@@ -3,7 +3,9 @@
 // break above resistance is -1. trade() is O(1). Every judgement runs in depth() on data already received.
 
 type LiveKind='breakout'|'falseBreak'|'defense'|'continuation'|'reversal'|'vacuum'|'stopReversal';
+interface LiveDecision {keep:boolean;reason:string;facts:string[]}
 interface LiveSignal {
+  decision?:LiveDecision;
   kind:LiveKind;dir:1|-1;phase:'forming'|'confirmed'|'invalidated';ts:number;price:number;level:number;evidence:string[];id:string;
 }
 interface LiveLevel {price:number;name:string}
@@ -29,11 +31,74 @@ interface LiveEpisode {
 interface LiveThin {ref:LiveBook;since:number;track:LiveTrack|null}
 interface LiveDrain {levels:number;hits:number;before:number;after:number;traded:number}
 
+// Longer windows are independent of chart zoom and never seeded with historical bars.
+// Keep at most 15 minutes of one-second summaries and 5 minutes of grouped volume.
+interface LiveSecond {
+  t:number;open:number;close:number;qty:number;delta:number;prices:Map<number,number>|null;
+}
+function liveBackground(grid:number){
+  const seconds:LiveSecond[]=[];
+  function add(ts:number,p:number,q:number,d:number){
+    const t=Math.floor(ts/1000);
+    let b=seconds.at(-1);
+    if(!b||b.t!==t){
+      while(seconds.length&&seconds[0].t<t-903)seconds.shift();
+      for(let i=seconds.length-1;i>=0&&seconds[i].t>=t-306;i--)
+        if(seconds[i].t<t-303)seconds[i].prices=null;
+      b={t,open:p,close:p,qty:0,delta:0,prices:new Map()};
+      seconds.push(b);
+    }
+    b.close=p;b.qty+=q;b.delta+=q*d;
+    const key=Math.floor(p/grid)*grid;
+    if(b.prices){
+      if(b.prices.size>=256&&!b.prices.has(key))b.prices=null; // never use a truncated profile
+      else b.prices.set(key,(b.prices.get(key)??0)+q);
+    }
+  }
+  // Freeze the reference before the latest impulse. Price and CVD must agree
+  // on a directional regime. Nested windows cannot earn multiple votes.
+  function read(ts:number){
+    const end=Math.floor(ts/1000)-3;
+    const bars=seconds.filter(b=>b.t<end);
+    const trends:{span:number;dir:number;delta:number}[]=[];
+    for(const span of [60,300,900]){
+      if(!bars.length||bars[0].t>end-span)continue;
+      const a=bars.filter(b=>b.t>=end-span);
+      if(a.length<span/3)continue;
+      let path=0,prev=a[0].open,delta=0,qty=0;
+      for(const b of a){
+        path+=Math.abs(b.close-prev);prev=b.close;delta+=b.delta;qty+=b.qty;
+      }
+      const move=prev-a[0].open;
+      const dir=Math.abs(move)>=Math.max(6,.25*path)&&Math.sign(move)*delta>=.1*qty?Math.sign(move):0;
+      trends.push({span,dir,delta:delta/qty});
+    }
+    const levels:LiveLevel[]=[];
+    const rows=bars.filter(b=>b.t>=end-300);
+    if(trends.length&&rows.length&&rows.every(b=>b.prices)){
+      const bins=new Map<number,number>();
+      let total=0;
+      for(const b of rows)for(const [p,q] of b.prices!){total+=q;bins.set(p,(bins.get(p)??0)+q)}
+      const keys=[...bins.keys()].sort((a,b)=>a-b);
+      const peak=keys.reduce((a,b)=>bins.get(a)!>=bins.get(b)!?a:b);
+      let lo=keys.indexOf(peak),hi=lo,covered=bins.get(peak)!;
+      while(covered<.7*total&&(lo||hi<keys.length-1)){
+        const up=bins.get(keys[hi+1])??-1,down=bins.get(keys[lo-1])??-1;
+        covered+=up>down?bins.get(keys[++hi])!:bins.get(keys[--lo])!;
+      }
+      levels.push({name:'POC',price:peak},{name:'VAH',price:keys[hi]+grid-1},{name:'VAL',price:keys[lo]});
+    }
+    return {trends,levels};
+  }
+  return {add,read,reset(){seconds.length=0}};
+}
+
 const LiveScenarios={
   create(market:'cme'|'btc'='cme'){
     // The absolute floors are separately scaled for fractional BTC quantities.
     // Ratios and the adaptive baseline always use the feed's original quantity.
     const btc=market==='btc',unit=btc ? .01 : 1;
+    const background=liveBackground(btc?10:1);
     const px=(p:number)=>btc?(p/10).toFixed(1):(p/4).toFixed(2);
     const BUCKET=250,KEEP=60000,BOOK_KEEP=8500,GAP=2500,WARMUP=8000,LIMIT=64;
     const PIERCE=2,MIN_QTY=20*unit,SHARE=.6,WAVE=10000,WATCH=20000;
@@ -61,6 +126,7 @@ const LiveScenarios={
     const bump=(m:Map<number,number>,p:number,q:number)=>{m.set(p,(m.get(p)??0)+q)};
 
     function clear(ts:number){
+      background.reset();
       buckets=[];books=[];hints=[];active=[];buys=new Map();sells=new Map();
       burst={1:null,'-1':null};sweeps={1:null,'-1':null};episodes={1:null,'-1':null};watch={1:null,'-1':null};
       thin={1:null,'-1':null};thinSeen={1:0,'-1':0};
@@ -94,6 +160,10 @@ const LiveScenarios={
       active=active.filter(a=>a!==t);
     }
     function confirm(t:LiveTrack,ts:number,more:string[]){
+      // Keep the old detector running even when the new decision is to abstain.
+      // Otherwise a veto would change the next candidate and bias the comparison.
+      const decision=screen(t.sig.dir,t.sig.kind);
+      t.sig.decision=decision;
       save(t,'confirmed',ts,[...t.sig.evidence,...more]);
       ended.set(t.sig.kind+t.sig.dir,{ts,level:t.sig.level});
       t.until=ts+(t.sig.kind==='vacuum'?5000:WATCH);
@@ -391,7 +461,82 @@ const LiveScenarios={
           '同向掛量淨增 '+num(added)+'，對側扣除成交後淨減 '+num(-against)]);
     }
 
+    // Evaluated at the current depth timestamp only, both for a raw setup
+    // and for the independent first-cross experiment. No outcome feedback.
+    function screen(d:1|-1,kind:LiveKind='breakout'):LiveDecision{
+      const facts:string[]=[],cur=books.at(-1);
+      const skip=(reason:string)=>({keep:false,reason,facts});
+      if(!ready||!cur||!last||cur.ts!==clock)return skip('成交與深度尚未同步');
+      const t=cur.ts,base=books.find(b=>b.ts>=t-4000)!;
+      const recent=books.filter(b=>b.ts>=t-1000);
+      if(t-base.ts<3000||recent.length<3||t-recent[0].ts<400)return skip('連續深度不足');
+      // A failed push and the response are opposite flows. Start the response
+      // at the last adverse quote extreme, excluding its incoming prints.
+      const turn=kind==='defense'||kind==='falseBreak'||kind==='stopReversal'||kind==='reversal';
+      let ref=base;
+      if(turn)for(const b of books)if(b.ts>=base.ts&&(b.mid-ref.mid)*d<=0)ref=b;
+      const from=Math.max(t-2000,ref.ts);
+      let qty=0,same=0;
+      for(const b of books)if(b.ts>from){
+        for(const v of b.buys.values()){qty+=v;if(d===1)same+=v}
+        for(const v of b.sells.values()){qty+=v;if(d===-1)same+=v}
+      }
+      const move=(cur.mid-ref.mid)*d;
+      const spread=(b:LiveBook)=>b.ask.keys().next().value!-b.bid.keys().next().value!;
+      const typical=recent.map(spread).sort((a,b)=>a-b)[Math.floor(recent.length/2)];
+      const width=spread(cur);
+      facts.push('近 '+sec(t-from)+push(d)+'佔 '+pct(share(same,qty-same))+'，中間價'+(turn?'從轉折處':'近 4 秒')+'順向 '+move+' 跳');
+      if(width>Math.max(2,typical*2))return skip('買賣價差突然擴大');
+      if(qty<Math.max(5*unit,.5*rate)||same<.55*qty)return skip('近期主動成交未支持方向');
+      if(move<1)return skip('中間價未跟進');
+      // Use the same price across snapshots. One oversized frame is not a wall.
+      const own=(b:LiveBook)=>d>0?b.bid:b.ask,opp=(b:LiveBook)=>d>0?b.ask:b.bid;
+      const size=(side:Map<number,number>,n:number)=>{
+        let sum=0,i=0;
+        for(const q of side.values()){sum+=q;if(++i>=n)break}
+        return sum;
+      };
+      if(Math.min(cur.ask.size,cur.bid.size)<5)return skip('可見深度不足五檔');
+      const near=recent.map(b=>share(size(own(b),5),size(opp(b),5)));
+      const pressure=near.reduce((a,b)=>a+b,0)/near.length;
+      const passive=recent.reduce((v,b)=>v+d*(b.bidNet-b.askNet),0);
+      const threshold=.1*(size(cur.bid,5)+size(cur.ask,5));
+      const backing=pressure>=.55||passive>=threshold;
+      facts.push('近 1 秒同側前五檔佔 '+pct(pressure)+'，扣除成交後同側淨增量減對側為 '+num(passive));
+      if(pressure<=.35&&passive<=-threshold)return skip('對側掛量佔優且淨變化不利');
+      const front=opp(cur).keys().next().value!;
+      const distance=Math.max(3,Math.min(20,Math.ceil(move/2)));
+      for(const [p,q] of opp(cur)){
+        if((p-front)*d>distance)break;
+        const heavy=(b:LiveBook)=>{
+          const side=opp(b),v=side.get(p)??0;
+          if(side.size<5||v<=0)return false;
+          const first=side.keys().next().value!;
+          if((p-first)*d>distance)return false;
+          const near=Array.from(side.values()).slice(0,10);
+          return v>=Math.max(10*unit,4*near.reduce((a,b)=>a+b,0)/near.length);
+        };
+        if(heavy(cur)&&recent.filter(heavy).length>=.7*recent.length)
+          return skip('前方 '+px(p)+' 持續有大額掛單 '+num(q));
+      }
+      const bg=background.read(t);
+      const describe=bg.trends.map(w=>w.span/60+' 分'+(w.dir>0?'偏多':w.dir<0?'偏空':'盤整')+'（淨主動量 '+pct(w.delta)+'）');
+      facts.push(describe.join(' · ')||'長週期資料累積中，僅依短線判讀');
+      if(bg.trends.some(w=>w.dir===-d))return skip('價格趨勢與累計 Delta 同時逆向');
+      const barrier=bg.levels.filter(l=>(l.price-last)*d>0&&(l.price-last)*d<=distance)
+        .sort((a,b)=>(a.price-b.price)*d)[0];
+      if(barrier){
+        facts.push('前方成交分佈 '+barrier.name+' '+px(barrier.price));
+        if(!backing)return skip('逼近成交分佈關鍵位，掛單未配合');
+      }
+      // A large recent impulse alone is not permission to chase the tail.
+      const peak=Math.max(...recent.filter(b=>b.ts>=ref.ts).map(b=>b.mid*d));
+      if(peak-cur.mid*d>=Math.max(2,.5*move))return skip('價格已從近期極值明顯回撤');
+      return {keep:true,reason:backing?'成交、價格與掛單同向':'成交與價格同向，掛單未明顯阻擋',facts};
+    }
+
     return {
+      screen,
       trade(ts:number,price:number,qty:number,dir:1|-1):void{
         if(!(qty>0)||!Number.isFinite(qty)||!Number.isFinite(price)||!advance(ts))return;
         const t=Math.floor(ts/BUCKET)*BUCKET;
@@ -400,6 +545,7 @@ const LiveScenarios={
           b={t,hi:price,lo:price,close:price,buy:0,sell:0,cvd};buckets.push(b);
           while(buckets[0].t<ts-KEEP)buckets.shift();
         }
+        background.add(ts,price,qty,dir);
         cvd+=qty*dir;volume+=qty;last=price;
         b.hi=Math.max(b.hi,price);b.lo=Math.min(b.lo,price);b.close=price;b.cvd=cvd;
         if(dir>0)b.buy+=qty;else b.sell+=qty;

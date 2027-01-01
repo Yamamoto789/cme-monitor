@@ -602,6 +602,16 @@ button.depthKey:hover,button.depthKey:focus-visible{color:#eaf5ff}
 </div>
 <div id="forwardCounts"></div>
 <div id="forwardRange"></div>
+<details id="pairPanel">
+<summary>同一訊號對照 <span id="pairState"></span></summary>
+<div class="controlTitle" id="pairLabel"></div>
+<div class="controlGrid"><span>樣本</span><span>同向／已驗</span><span>同向率</span><span>平均跳數</span></div>
+<div class="pairRows" id="pairRows"></div><div class="pairNote" id="pairNote"></div>
+<div class="controlTitle">首次突破前 60 秒區間 · 不限情境</div>
+<div class="controlGrid"><span>樣本</span><span>同向／已驗</span><span>同向率</span><span>平均跳數</span></div>
+<div class="pairRows" id="crossRows"></div><div class="pairNote" id="crossNote"></div>
+<details><summary>比較方法</summary>連續行情滿 60 秒後，原規則成立時就決定保留或略過。兩組都從當時成交價開始追蹤，合計即為篩選前。下表獨立檢驗純價格突破，在穿越前 60 秒高低點至少 2 跳時立即套用同一篩選，不等後續確認。多空篩選套用兩表，情境只篩選上表。</details>
+</details>
 <details id="controlPanel">
 <summary>基準組對照 <span id="controlState"></span></summary>
 <div class="controlGrid"><span>組別</span><span>同向／已驗</span><span>同向率</span><span>平均跳數</span></div>
@@ -615,7 +625,7 @@ button.depthKey:hover,button.depthKey:focus-visible{color:#eaf5ff}
 <div id="forwardNote">等待訊號成立</div>
 <details><summary>統計方式</summary>從條件成立時的成交價起算，到期取當時已收到的最後成交價。順著訊號方向為正，持平計入分母。最大順向與逆向幅度取各筆區間極值後平均，單位為跳。成立後失效仍追蹤，行情中斷則排除尚未到期的觀察。此頁只在記憶體累計，切換商品或重新載入會歸零。未計成本，並非交易勝率。</details>
 </details>
-<details><summary>判讀依據與限制</summary>只看連線後的主動成交與雙邊深度，參照近期高低和水平線。主圖標示情境參考價，點選查看當時成交價。虛線表示形成中，實線表示條件成立，失效後移除標記。清單保留近一分鐘內最近六筆。時間為本頁判讀時間（UTC）。停損、吸收和撤量是行為推估，條件成立不保證價格走勢。</details>
+<details><summary>判讀依據與限制</summary><label><input id="scenarioPreview" type="checkbox">在主圖預覽形成中的情境</label><br>略過的情境可在清單點選原因，主圖預設只標出篩選通過的訊號。只看連線後的主動成交與雙邊深度，參照近期高低和水平線。主圖標示情境參考價，點選查看當時成交價。虛線表示形成中，實線表示條件成立，失效後移除標記。清單保留近一分鐘內最近六筆。時間為本頁判讀時間（UTC）。停損、吸收和撤量是行為推估，條件成立不保證價格走勢。</details>
 </section>
 <div class="flowHeader"><b>訂單流候選</b><span>Binance · MBP</span></div>
 <div id="flowFilters" aria-label="顯示候選事件">

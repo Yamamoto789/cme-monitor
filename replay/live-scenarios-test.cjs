@@ -9,6 +9,25 @@ function load(){
   vm.runInNewContext(code,{module});
   return module.exports;
 }
+// Read the internal background helper in an isolated test realm, not the public API.
+{
+  const code=stripTypeScriptTypes(fs.readFileSync(path.join(__dirname,'src/live-scenarios.ts'),'utf8'));
+  const bg=vm.runInNewContext(code+';liveBackground(1)');
+  const at=s=>bg.read(s*1000);
+  for(let s=0;s<904;s++)bg.add(s*1000,1000+s,1,1);
+  const x=at(903);
+  assert.deepEqual(Array.from(x.trends,t=>[t.span,t.dir]),[[60,1],[300,1],[900,1]]);
+  assert.equal(x.levels[0].price,1600,'POC is limited to the latest five completed minutes before the impulse');
+  bg.add(903000,5000,1e6,-1);
+  assert.deepEqual(at(903),x,'current impulse cannot rewrite its own reference');
+  bg.reset();
+  for(let s=0;s<63;s++)bg.add(s*1000,500-s,1,1);
+  assert.equal(at(62).trends.length,0,'no partial minute');
+  assert.equal(at(63).trends[0].dir,0,'an opposing Delta does not confirm price trend');
+  for(let i=0;i<257;i++)bg.add(63000,900+i,1,1);
+  assert.equal(at(67).levels.length,0,'a truncated profile is unavailable');
+  bg.reset();assert.equal(at(903).trends.length,0);
+}
 const LiveScenarios=load();
 const STEP=250,C=20000,T0=1.8e12,SIZE=40;
 const plain=x=>JSON.parse(JSON.stringify(x));
@@ -55,6 +74,11 @@ class Market {
       assert(s.ts<=this.ts,'no future timestamp');
       if(!this.seen.some(x=>x.id===s.id&&x.phase===s.phase)){
         assert.equal(s.ts,this.ts,'a state is stamped when it becomes known');
+        if(s.phase==='confirmed'){
+          assert.equal(typeof s.decision?.keep,'boolean','every raw candidate gets a decision');
+          assert(s.decision.reason.length>0);
+          if(process.env.VERBOSE&&this.side===1&&this.unit===1)console.log(s.kind,s.decision.keep,s.decision.reason);
+        }
         this.seen.push(s);
       }
     }
@@ -112,6 +136,7 @@ function breakout(m){
 both('breakout',(m,check)=>{
   breakout(m);
   check(m.got('breakout','forming'),1);check(m.got('breakout'),1);
+  assert(m.got('breakout').decision.keep);
   assert.deepEqual(m.kinds(),['breakout']);
   assert.equal(m.got('breakout').level,C+6*m.side);
   assert(m.got('breakout').ts-m.got('breakout','forming').ts>=2000,'needs time outside');
@@ -160,6 +185,40 @@ both('a level that is mostly cancelled is not consumed',m=>{
   assert.deepEqual(m.phases('breakout'),[]);
 },{levels:LEVEL});
 
+// Keep the baseline identical and change just the liquidity ahead of the push.
+both('a standing wall blocks the old breakout, a flash does not',(m,check,side)=>{
+  function run(frames){
+    const z=new Market(side,{levels:LEVEL,market:m.unit===1?'cme':'btc'});
+    z.quiet();approach(z);eat(z,6,8);eat(z,9,9);
+    for(let i=0;i<14&&!z.got('breakout');i++){
+      if(i>=10-frames)z.ask.set(12,800);
+      z.buy(10,6,{hidden:true});z.sell(9,1,{hidden:true});z.tick();
+    }
+    check(z.got('breakout'),1);
+    return z;
+  }
+  const clean=run(0),wall=run(14),a=clean.got('breakout'),b=wall.got('breakout');
+  assert.equal(a.ts,b.ts);assert.equal(a.price,b.price);assert.equal(a.id,b.id);
+  assert(a.decision.keep);assert(!b.decision.keep);assert.match(b.decision.reason,/大額掛單/);
+  assert(run(1).got('breakout').decision.keep,'a single pulse is insufficient');
+  wall.ask.clear();fall(wall,8,4);
+  assert.deepEqual(wall.got('breakout','invalidated').decision,b.decision,'later price cannot reclassify');
+  assert.equal(clean.engine.screen(-side).keep,false);
+  clean.engine.reset();assert.equal(clean.engine.screen(side).keep,false);
+},{levels:LEVEL});
+
+both('a strong contrary trend vetoes the same local breakout',(m,check,side)=>{
+  for(let i=0;i<78;i++){
+    m.quote(80-i);m.sell(79-i,12,{hidden:true});m.tick();m.idle(750);
+  }
+  breakout(m);
+  const s=m.got('breakout');check(s,1);
+  assert(!s.decision.keep);assert.match(s.decision.reason,/累計 Delta/);
+  assert(s.decision.facts.some(t=>t.includes('1 分')&&!t.includes('5 分')));
+  m.engine.reset();m.seen=[];breakout(m);
+  assert(m.got('breakout').decision.keep,'a reset must forget the earlier trend');
+},{levels:LEVEL});
+
 // 2 False break.
 function pierce(m){
   m.quiet();approach(m);
@@ -169,6 +228,7 @@ function pierce(m){
 both('false break',(m,check)=>{
   pierce(m);fall(m,7,3);hold(m,2,6,{sell:6});
   check(m.got('falseBreak','forming'),-1);check(m.got('falseBreak'),-1);
+  assert(m.got('falseBreak').decision.keep);
   assert.deepEqual(m.kinds(),['falseBreak']);
   assert.equal(m.got('falseBreak').level,C+6*m.side);
   // A new extreme cancels it.
@@ -194,6 +254,7 @@ both('defense',(m,check)=>{
   check(m.got('defense','forming'),-1);assert(!m.got('defense'),'waits for the rejection');
   fall(m,4,1);
   check(m.got('defense'),-1);
+  assert(m.got('defense').decision.keep);
   assert.deepEqual(m.kinds(),['defense']);
   // The same test of the same level is not reported twice.
   approach(m);absorb(m,6);fall(m,4,1);
@@ -248,6 +309,7 @@ function trend(m,{pull=true,add=true,n=40}={}){
 both('continuation',(m,check)=>{
   m.quiet();trend(m,{n:120});
   check(m.got('continuation','forming'),1);check(m.got('continuation'),1);
+  assert(m.got('continuation').decision.keep);
   assert.equal(new Set(m.seen.filter(s=>s.kind==='continuation').map(s=>s.id)).size,1,'one per trend leg');
   assert(!m.seen.some(s=>s.dir===-m.side&&s.phase==='confirmed'),'no opposite claim');
 });
@@ -278,6 +340,7 @@ const FAR=[[60,'遠高'],[-60,'遠低']];
 both('reversal',(m,check)=>{
   legs(m);fall(m,11,5,8);hold(m,5,4,{sell:8});
   check(m.got('reversal','forming'),-1);check(m.got('reversal'),-1);
+  assert(m.got('reversal').decision.keep);
   assert.equal(m.got('reversal').level,C+13*m.side);
   for(let p=6;p<=15;p++){m.quote(p);m.buy(p,2,{hidden:true});m.tick()}
   assert.deepEqual(m.phases('reversal'),['forming','confirmed','invalidated']);
@@ -300,6 +363,13 @@ both('vacuum',(m,check)=>{
   for(const p of [2,4,6]){m.buy(p-1,2);m.quote(p);m.tick()}
   check(m.got('vacuum','forming'),1);check(m.got('vacuum'),1);
   assert.deepEqual(m.kinds(),['vacuum']);
+  assert(!m.got('vacuum').decision.keep,'a thin move alone is not enough');
+});
+both('vacuum with actual follow-through passes the common filter',m=>{
+  m.quiet();m.quote(1);m.idle(1000);
+  gone(m,1,12);m.tick();m.tick();
+  for(const p of [2,4,6]){m.buy(p-1,6);m.quote(p);m.tick()}
+  assert(m.got('vacuum')?.decision.keep);
 });
 both('depth removed by trades is not a vacuum',m=>{
   m.quiet();m.quote(1);m.idle(1000);
@@ -352,6 +422,7 @@ function stopRun(m,{absorbed=true}={}){
 both('stop run and reversal',(m,check)=>{
   stopRun(m);
   check(m.got('stopReversal','forming'),-1);check(m.got('stopReversal'),-1);
+  assert(m.got('stopReversal').decision.keep);
   assert.deepEqual(m.kinds(),['stopReversal'],'not also a false break');
   assert(m.got('stopReversal').evidence.some(t=>t.includes('疑似停損連鎖')),'labelled as inferred');
   assert(!m.seen.some(s=>s.kind==='breakout'&&s.phase==='confirmed'));
