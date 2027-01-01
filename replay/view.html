@@ -585,6 +585,7 @@ button.depthKey:hover,button.depthKey:focus-visible{color:#eaf5ff}
 <option value="defense">支撐與阻力</option><option value="continuation">趨勢延續</option><option value="reversal">潛在反轉</option>
 <option value="vacuum">流動性真空</option><option value="stopReversal">掃流動性後反轉</option></select>
 <span role="status" id="scenarioState"></span></div>
+<div id="depthHealth" hidden></div>
 <div id="scenarioList"></div><div id="scenarioDetail" hidden></div>
 <details id="forwardPanel">
 <summary>前瞻驗證 <span id="forwardBrief"></span></summary>
@@ -607,6 +608,12 @@ button.depthKey:hover,button.depthKey:focus-visible{color:#eaf5ff}
 <div class="controlTitle" id="pairLabel"></div>
 <div class="controlGrid"><span>樣本</span><span>同向／已驗</span><span>同向率</span><span>平均跳數</span></div>
 <div class="pairRows" id="pairRows"></div><div class="pairNote" id="pairNote"></div>
+<details id="revisionPanel">
+<summary>前後版對照 · 查看改判</summary>
+<div class="controlGrid"><span>版本</span><span>同向／已驗</span><span>同向率</span><span>平均跳數</span></div>
+<div class="pairRows" id="revisionRows"></div><div class="pairNote" id="revisionNote"></div>
+前版指 c2b877b。兩版共用當下行情與候選。「新增保留」是前版略過、本版保留的子集，「改為略過」則相反。兩列不另計入總數。
+</details>
 <div class="controlTitle">首次突破前 60 秒區間 · 不限情境</div>
 <div class="controlGrid"><span>樣本</span><span>同向／已驗</span><span>同向率</span><span>平均跳數</span></div>
 <div class="pairRows" id="crossRows"></div><div class="pairNote" id="crossNote"></div>

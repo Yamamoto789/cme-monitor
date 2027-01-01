@@ -64,13 +64,25 @@ const livePanel=(()=>{
   let comparisonKey='';
   function updateComparison(kind:LiveKind|'',dir?:1|-1){
     const stats=comparison.rows(selected.sec,kind||undefined,dir);
-    const paired=comparison.paired(selected.sec,kind||undefined,dir),cross=comparison.pricePaired(selected.sec,dir);
+    const paired=comparison.revision(selected.sec,kind||undefined,dir),cross=comparison.pricePaired(selected.sec,dir);
     const key=JSON.stringify([selected.sec,dir,kind,stats,paired,cross]);
     if(key===comparisonKey)return;
     comparisonKey=key;
     $('pairState').textContent=selected.label+' · '+(stats.ready?'觀察中':'待滿 60 秒');
     $('pairLabel').textContent=kind?labels[kind]:'七種情境合計';
     drawPair($('pairRows'),$('pairNote'),paired);
+    const revision=$('revisionRows');
+    revision.replaceChildren();
+    drawResult(revision,'前版',paired.previous);
+    drawResult(revision,'本版',paired.kept);
+    drawResult(revision,'新增保留',paired.added);
+    drawResult(revision,'改為略過',paired.removed);
+    const oldN=count(paired.previous),newN=count(paired.kept);
+    const changed=count(paired.added)+count(paired.removed);
+    $('revisionNote').textContent=!changed?'目前沒有已結算的改判。':!oldN||!newN?
+      '其中一版尚無已驗樣本，無法比較。':
+      '本版比前版 '+mean((paired.kept.wins/newN-paired.previous.wins/oldN)*100,1)+' 個百分點，平均 '+
+      mean(paired.kept.sum/newN-paired.previous.sum/oldN,1)+' 跳。'+(changed<30?'已驗改判不足 30 筆。':'');
     drawPair($('crossRows'),$('crossNote'),cross);
     const joint=forwardTotals(stats.joint),groups=[joint,stats.random,stats.price];
     const names=[kind?labels[kind]:'聯合識別','隨機時點','價格突破'];
@@ -174,6 +186,11 @@ const livePanel=(()=>{
     caption.textContent=stamp(focus.ts)+' UTC · '+source+' · '+levelName+' '+fmtPrice(focus.level)+' · 成交價 '+fmtPrice(focus.price);
     detail.append(caption);
     const verdict=focus.decision;
+    if(verdict&&verdict.previousKeep!==undefined&&verdict.previousKeep!==verdict.keep){
+      const change=document.createElement('div');
+      change.textContent=verdict.keep?'前版略過，本版保留':'前版保留，本版略過';
+      detail.append(change);
+    }
     const reasons=verdict?[(verdict.keep?'通過 · ':'略過 · ')+verdict.reason,...verdict.facts]:[];
     for(const fact of [...reasons,...focus.evidence]){
       const line=document.createElement('div');line.textContent=fact;detail.append(line);

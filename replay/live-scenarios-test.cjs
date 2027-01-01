@@ -3,8 +3,8 @@ const fs=require('node:fs'),path=require('node:path'),vm=require('node:vm');
 const {stripTypeScriptTypes}=require('node:module');
 
 // Reads the TypeScript source, so this runs before replay/compile.mjs has written the classic script.
-function load(){
-  const code=stripTypeScriptTypes(fs.readFileSync(path.join(__dirname,'src/live-scenarios.ts'),'utf8'));
+function load(file=path.join(__dirname,'src/live-scenarios.ts')){
+  const code=stripTypeScriptTypes(fs.readFileSync(file,'utf8'));
   const module={exports:{}};
   vm.runInNewContext(code,{module});
   return module.exports;
@@ -31,13 +31,39 @@ function load(){
 const LiveScenarios=load();
 const STEP=250,C=20000,T0=1.8e12,SIZE=40;
 const plain=x=>JSON.parse(JSON.stringify(x));
+// BASELINE=<live-scenarios.ts from before the scenario gates> feeds that version the same input in every case below.
+// Raw candidates, the common gate and the price baseline must not differ.
+const Baseline=process.env.BASELINE?load(path.resolve(process.env.BASELINE)):null,OWN_GATE=['breakout','vacuum'];
+let compared=0;
+function create(market){
+  const now=LiveScenarios.create(market);
+  if(!Baseline)return now;
+  const old=Baseline.create(market),both={...now};
+  for(const f of ['trade','hint','reset'])both[f]=(...a)=>{old[f](...a);now[f](...a)};
+  both.depth=(...a)=>{
+    old.depth(...a);now.depth(...a);
+    const was=plain(old.events()),is=plain(now.events());
+    // The former vacuum caption described the old prices, not the new best quote.
+    const raw=({decision,...s})=>s;
+    assert.deepEqual(is.map(raw),was.map(raw).map(s=>s.kind!=='vacuum'?s:
+      {...s,evidence:s.evidence.map(line=>line.replace('跳，深度尚未回補','跳，原價位掛量仍低'))}),'raw candidates');
+    is.forEach(({kind,decision:b},i)=>{
+      const a=was[i].decision;
+      assert.equal(b?.previousKeep,a?.keep,'previousKeep');
+      if(a&&!OWN_GATE.includes(kind))assert.deepEqual(b,{...a,previousKeep:a.keep});
+    });
+    for(const d of [1,-1]){const a=plain(old.screen(d));assert.deepEqual(plain(now.screen(d)),{...a,previousKeep:a.keep},'price baseline')}
+    compared++;
+  };
+  return both;
+}
 
 // A synthetic market around price 0. side=-1 mirrors prices and sides, so each case also runs upside down.
 // BTC runs send the same flow in hundredths, because its quantities are fractional.
 // Sizes resting on a price stay there until traded or pulled. Buys lift asks and sells hit bids.
 class Market {
   constructor(side=1,{levels=[],depth=20,market='cme'}={}){
-    Object.assign(this,{side,depthRows:depth,ts:T0,best:0,ask:new Map(),bid:new Map(),engine:LiveScenarios.create(market),unit:market==='btc'?.01:1,seen:[],last:0});
+    Object.assign(this,{side,depthRows:depth,ts:T0,best:0,ask:new Map(),bid:new Map(),engine:create(market),unit:market==='btc'?.01:1,seen:[],last:0});
     this.levels=levels.map(([p,name])=>({price:C+p*side,name}));
   }
   rest(book,p){return book.get(p)??SIZE}
@@ -77,7 +103,12 @@ class Market {
         if(s.phase==='confirmed'){
           assert.equal(typeof s.decision?.keep,'boolean','every raw candidate gets a decision');
           assert(s.decision.reason.length>0);
-          if(process.env.VERBOSE&&this.side===1&&this.unit===1)console.log(s.kind,s.decision.keep,s.decision.reason);
+          // These kinds share the time windows of the public gate, so it gives the common verdict at the same instant.
+          if(['breakout','vacuum','continuation'].includes(s.kind))
+            assert.equal(s.decision.previousKeep,this.engine.screen(s.dir).keep,'common gate at confirmation');
+          if(!OWN_GATE.includes(s.kind))assert.equal(s.decision.keep,s.decision.previousKeep);
+          if(process.env.VERBOSE&&this.side===1&&this.unit===1)
+            console.log(s.kind,s.decision.previousKeep,'->',s.decision.keep,s.decision.reason,s.decision.facts.join(' | '));
         }
         this.seen.push(s);
       }
@@ -217,6 +248,44 @@ both('a strong contrary trend vetoes the same local breakout',(m,check,side)=>{
   assert(s.decision.facts.some(t=>t.includes('1 分')&&!t.includes('5 分')));
   m.engine.reset();m.seen=[];breakout(m);
   assert(m.got('breakout').decision.keep,'a reset must forget the earlier trend');
+},{levels:LEVEL});
+
+// The common gate against the scenario gate on one candidate: [previousKeep, keep] and the reason given.
+function verdict(m,kind,previous,keep,reason){
+  const s=m.got(kind);assert(s,'missing '+kind);
+  const text=s.decision.reason+' | '+s.decision.facts.join(' | ');
+  assert.deepEqual([s.decision.previousKeep,s.decision.keep],[previous,keep],text);
+  assert.match(s.decision.reason,reason,text);
+  assert.equal(s.decision.facts.some(t=>t.startsWith('前版共同篩選')),previous!==keep,'a changed verdict is explained');
+  return s;
+}
+// Breaks out to top and trades both ways there while bids or a wall build up, visits path, then buying resumes at end.
+function stand(m,{top=9,path=[],end=top,bids=80,wall=0}={}){
+  m.quiet();approach(m);eat(m,6,8);eat(m,9,top);
+  hold(m,top,9,{buy:1,sell:1});
+  if(bids)for(let p=end;p>end-8;p--)m.bid.set(p,bids);
+  if(wall)m.ask.set(end+5,wall);
+  hold(m,top,8,{buy:1,sell:1});
+  for(const [p,n] of path)hold(m,p,n,{buy:1,sell:1});
+  hold(m,end,8,{buy:9,sell:1});
+}
+const oldReason=(m,kind,text)=>assert(m.got(kind).decision.facts.some(t=>t.startsWith('前版共同篩選')&&t.includes(text)),'names the old reason');
+both('a supported stand outside the level needs no fresh advance',(m,check)=>{
+  stand(m);check(verdict(m,'breakout',false,true,/站穩關鍵位外側/),1);oldReason(m,'breakout','中間價未跟進');
+},{levels:LEVEL});
+both('a stand without bids behind it is still skipped',m=>{
+  stand(m,{bids:0});verdict(m,'breakout',false,false,/同側掛單也未支撐/);
+},{levels:LEVEL});
+both('a small dip after a long advance is not a failed breakout',m=>{
+  stand(m,{top:14,path:[[18,2]],end:16});
+  verdict(m,'breakout',false,true,/站穩關鍵位外側/);oldReason(m,'breakout','明顯回撤');
+},{levels:LEVEL});
+both('a breakout that gave back half is skipped',m=>{
+  stand(m,{top:19,end:11});verdict(m,'breakout',false,false,/突破後的推進已明顯回吐/);
+},{levels:LEVEL});
+both('a stand under a standing wall is still skipped',m=>{
+  // The wall is four ticks past the best ask. Without a fresh advance the common gate looks only three ahead.
+  stand(m,{top:16,wall:1500});verdict(m,'breakout',false,false,/大額掛單/);
 },{levels:LEVEL});
 
 // 2 False break.
@@ -369,7 +438,44 @@ both('vacuum with actual follow-through passes the common filter',m=>{
   m.quiet();m.quote(1);m.idle(1000);
   gone(m,1,12);m.tick();m.tick();
   for(const p of [2,4,6]){m.buy(p-1,6);m.quote(p);m.tick()}
-  assert(m.got('vacuum')?.decision.keep);
+  verdict(m,'vacuum',true,true,/撤量未補回/);
+});
+both('a book that moved along with the quote is not a vacuum',m=>{
+  // The quote steps up six ticks on light buying and finds the same size ahead as before.
+  m.quiet();m.quote(1);m.idle(1000);
+  m.buy(1,6);m.quote(7);m.tick();m.tick();
+  m.buy(7,6,{hidden:true});m.tick();
+  const s=verdict(m,'vacuum',true,false,/新報價前方掛量仍超過/);
+  assert.match(s.evidence.join(' '),/原價位掛量仍低/);
+});
+both('buying before the pull is not follow-through',m=>{
+  m.quiet();m.quote(1);m.idle(1000);
+  m.buy(1,20,{hidden:true});m.tick();
+  gone(m,1,12);m.tick();m.tick();
+  for(const p of [2,4]){m.buy(p-1,1);m.quote(p);m.tick()}
+  verdict(m,'vacuum',true,false,/撤量後主動成交未跟進/);
+});
+both('selling before the pull does not hide the follow-through',m=>{
+  m.quiet();m.quote(1);m.idle(1000);
+  m.sell(0,30,{hidden:true});m.tick();
+  gone(m,1,12);m.tick();m.tick();
+  for(const p of [2,4]){m.buy(p-1,6);m.quote(p);m.tick()}
+  verdict(m,'vacuum',false,true,/撤量未補回/);oldReason(m,'vacuum','近期主動成交未支持方向');
+});
+both('a vacuum is measured from the pull, not from an earlier price',m=>{
+  m.quiet();m.quote(4);m.idle(1000);m.quote(1);m.idle(1250);
+  gone(m,1,12);m.tick();m.tick();
+  for(const p of [2,4]){m.buy(p-1,6);m.quote(p);m.tick()}
+  verdict(m,'vacuum',false,true,/撤量未補回/);oldReason(m,'vacuum','中間價未跟進');
+});
+// One order stays while its neighbours are pulled. Forty is the usual size, 250 stood out before the pull too.
+for(const [qty,keep,reason] of [[SIZE,true,/撤量未補回/],[250,false,/大額掛單/]])both('order of '+qty+' left in a vacuum',m=>{
+  m.quiet();m.quote(1);m.ask.set(5,qty);m.idle(1250);
+  gone(m,1,24);m.ask.set(5,qty);m.tick();m.tick();
+  for(let i=0;i<3;i++){m.buy(2,3,{hidden:true});m.quote(2);m.tick()}
+  m.buy(3,4);m.quote(4);m.tick();
+  verdict(m,'vacuum',false,keep,reason);
+  if(keep)oldReason(m,'vacuum','大額掛單');
 });
 both('depth removed by trades is not a vacuum',m=>{
   m.quiet();m.quote(1);m.idle(1000);
@@ -501,4 +607,5 @@ both('a gap noticed by a trade',m=>{
   console.log('random hour: '+every.size+' signals, '+[...every.values()].filter(s=>s.phase==='confirmed').length+' confirmed, '+ms.toFixed(0)+' ms');
 }
 assert.deepEqual(failed,[]);
+if(Baseline){assert(compared>20000);console.log('same raw candidates, common gate and price baseline on '+compared+' snapshots')}
 console.log('live scenarios ok');

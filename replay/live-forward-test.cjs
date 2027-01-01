@@ -31,6 +31,31 @@ const pair=(got,want)=>{
 };
 const add=parts=>Object.fromEntries(Object.keys(ZERO).map(f=>[f,parts.reduce((n,p)=>n+p[f],0)]));
 const tests={
+  'revision outcomes use the same candidate once, with symmetric gap and reset handling'(){
+    const c=LiveForward.compare(()=>0);
+    warm(c);quote(c,60000);
+    for(const [kind,dir,old,keep] of [['breakout',1,false,true],['vacuum',-1,true,false],
+      ['defense',1,true,true],['vacuum',1,false,false]]){
+      const s=sig({ts:T+60000,kind,dir,decision:{previousKeep:old}});
+      c.candidate(s,keep);
+      c.candidate({...s,decision:{previousKeep:!old}},!keep);
+    }
+    assert.equal(c.revision(10).all.pending,4);
+    for(let ms=61000;ms<=70000;ms+=1000)quote(c,ms,P+2);
+    const r=c.revision(10);
+    assert.deepEqual(plain(r.added),{...ZERO,wins:1,sum:2,mfe:2});
+    assert.deepEqual(plain(r.removed),{...ZERO,losses:1,sum:-2,mae:2});
+    assert.deepEqual(plain(r.previous),add([r.added,r.removed]));
+    assert.equal(r.kept.wins,2);assert.equal(r.rejected.losses,1);
+    assert.equal(c.revision(10,'breakout').previous.wins,0);
+    assert.equal(c.revision(10,'vacuum',-1).previous.losses,1);
+    assert.equal(c.revision(10,undefined,1).removed.losses,0);
+    c.gap();
+    assert.equal(c.revision(30).previous.excluded,2);
+    assert.equal(c.revision(30).kept.excluded,2);
+    assert.equal(c.revision(10).added.wins,1);
+    c.reset();for(const v of Object.values(c.revision(10)))assert.deepEqual(plain(v),ZERO);
+  },
   'controls and joint use the same eligibility, start and deadline for long and short'(){
     for(const d of [1,-1]){
       const c=LiveForward.compare(()=>0);

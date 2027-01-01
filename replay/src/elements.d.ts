@@ -193,6 +193,7 @@ interface DeskElements {
   scenarioMarks:HTMLInputElement;
   scenarioFilter:HTMLSelectElement;
   scenarioState:HTMLSpanElement;
+  depthHealth:HTMLDivElement;
   scenarioList:HTMLDivElement;
   scenarioDetail:HTMLDivElement;
   forwardPanel:HTMLDetailsElement;
@@ -212,6 +213,9 @@ interface DeskElements {
   pairLabel:HTMLDivElement;
   pairRows:HTMLDivElement;
   pairNote:HTMLDivElement;
+  revisionPanel:HTMLDetailsElement;
+  revisionRows:HTMLDivElement;
+  revisionNote:HTMLDivElement;
   crossRows:HTMLDivElement;
   crossNote:HTMLDivElement;
   controlPanel:HTMLDetailsElement;

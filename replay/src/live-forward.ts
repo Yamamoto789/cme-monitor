@@ -127,11 +127,15 @@ function forwardScorer<K extends string>(kinds:readonly K[]){
 // The regular forward panel still counts signals from the detector's own warm-up.
 type ControlKind='random'|'price';
 type GateGroup='kept'|'rejected';
+type RevisionGroup=GateGroup|'added'|'removed';
 function liveComparison(random:()=>number=Math.random){
   const joint=forwardScorer(forwardKinds),controls=forwardScorer<ControlKind>(['random','price']);
   // Both gate groups share one scorer, so an id belongs to the group of its first delivery at every horizon.
   const groups:GateGroup[]=['kept','rejected'];
-  const gated=forwardScorer(groups.flatMap(g=>forwardKinds.map(k=>`${g}:${k}` as const)));
+  // Partition each candidate once by the two decisions. No duplicate track
+  // or extra market clock for the previous version.
+  const revisions:RevisionGroup[]=['kept','rejected','added','removed'];
+  const gated=forwardScorer(revisions.flatMap(g=>forwardKinds.map(k=>`${g}:${k}` as const)));
   const gatedPrice=forwardScorer(groups),scorers=[joint,controls,gated,gatedPrice];
   const warm=60000,period=10000,cooldown=15000;
   const bins:{sec:number;high:number;low:number}[]=[];
@@ -203,14 +207,24 @@ function liveComparison(random:()=>number=Math.random){
   }
   /** Call after advance(ts) for every confirmed signal. keep is the gate's answer now. Later answers are ignored. */
   function candidate(s:LiveSignal,keep:boolean){
-    if(ready&&s.ts===clock)gated.signal({...s,kind:`${keep?'kept':'rejected'}:${s.kind}`});
+    if(!ready||s.ts!==clock)return;
+    const old=s.decision?.previousKeep??keep;
+    const key=keep?(old?'kept':'added'):(old?'removed':'rejected');
+    gated.signal({...s,kind:`${key}:${s.kind}`});
   }
   function pair(total:(group:GateGroup)=>LiveForwardTotals[]):LiveForwardPair{
     const kept=forwardTotals(total('kept')),rejected=forwardTotals(total('rejected'));
     return {all:forwardTotals([kept,rejected]),kept,rejected};
   }
+  function revision(seconds:number,kind?:LiveKind,dir?:1|-1){
+    const part=(g:RevisionGroup)=>forwardTotals((kind?[kind]:forwardKinds).flatMap(k=>gated.rows(seconds,`${g}:${k}`,dir)));
+    const both=part('kept'),neither=part('rejected'),added=part('added'),removed=part('removed');
+    const previous=forwardTotals([both,removed]),kept=forwardTotals([both,added]),rejected=forwardTotals([neither,removed]);
+    return {previous,added,removed,kept,rejected,all:forwardTotals([kept,rejected])};
+  }
   function paired(seconds:number,kind?:LiveKind,dir?:1|-1){
-    return pair(g=>(kind?[kind]:forwardKinds).flatMap(k=>gated.rows(seconds,`${g}:${k}`,dir)));
+    const {all,kept,rejected}=revision(seconds,kind,dir);
+    return {all,kept,rejected};
   }
   function pricePaired(seconds:number,dir?:1|-1){
     return pair(g=>gatedPrice.rows(seconds,g,dir));
@@ -220,7 +234,7 @@ function liveComparison(random:()=>number=Math.random){
     return {ready,joint:joint.rows(seconds,kind,dir),random:randomRow,price};
   }
   return {
-    trade,advance,signal,candidate,rows,paired,pricePaired,gap,
+    trade,advance,signal,candidate,rows,paired,revision,pricePaired,gap,
     reset(){gap();for(const s of scorers)s.reset();serial=0}
   };
 }

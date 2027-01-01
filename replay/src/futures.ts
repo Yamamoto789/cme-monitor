@@ -10,6 +10,183 @@ function liquidationPrint(a:Nullable<ForceOrder>,symbol='BTCUSDT'):Liquidation|n
      !(+o.z>0&&+o.ap>0&&Number.isFinite(+o.z*+o.ap)))return null;
   return {ms:o.T,price:+o.ap,size:+o.z,short:o.S==='BUY',usd:+o.z*+o.ap};
 }
+// A missing REST bridge is not a transport failure. Re-seed on the same
+// stream and publish only after the buffered suffix is contiguous and fresh.
+function futuresDepthSync(
+  load:(signal:AbortSignal)=>Promise<DepthSnapshot>,
+  publish:(b:PerpetualBook,t:DepthUpdate,first:boolean,fresh:FreshPrices,changes:PriceChange[])=>void,
+  clear:()=>void,report:(message:string)=>void
+){
+  let book:PerpetualBook|null=null,seed:PerpetualBook|null=null;
+  let queue:DepthUpdate[]=[],request:AbortController|undefined,timer:Timer|undefined;
+  let failures=0,retries=0,gaps=0,disconnects=0,connected=false,lastReason='',lastTs=0;
+  let retryAfter=0,refreshAfter=0,refreshed=0;
+  let refill:{token:AbortController;updates:DepthUpdate[];next?:PerpetualBook}|undefined;
+  const status=(message:string)=>{
+    report(message+' · 補快照 '+retries+' · 缺序 '+gaps+' · 斷線 '+disconnects+
+      (refreshed?' · 擴充 '+refreshed:'')+(lastReason?' · 上次'+lastReason:''));
+  };
+  function discard(){
+    refill?.token.abort();refill=undefined;
+    if(book)clear();
+    book=seed=null;lastTs=0;
+  }
+  function recover(reason:string,delay=0){
+    discard();lastReason=reason;
+    request?.abort();request=undefined;
+    if(!connected||timer!==undefined)return;
+    const ms=Math.max(delay,Math.min(15000,500*2**Math.min(5,failures++)));
+    const now=Date.now();
+    retryAfter=Math.max(retryAfter,now+ms);
+    schedule(retryAfter-now);
+  }
+  function schedule(ms:number){
+    status('等候補快照');
+    timer=setTimeout(()=>{timer=undefined;retryAfter=0;void fetchSeed()},ms);
+  }
+  function check(b:PerpetualBook){
+    if(b.raw.B.size<100||b.raw.A.size<100)throw Error('深度不足');
+  }
+  function snapshot(data:DepthSnapshot){
+    const b=new PerpetualBook();
+    b.flow={record(){},move(){}} as unknown as Flow;
+    b.snapshot(data,Date.now());check(b);
+    return b;
+  }
+  // A 1000-level snapshot has fixed price bounds. When price runs towards
+  // either edge, rebuild in parallel while the visible ladder is still valid.
+  function align(){
+    if(!book||!refill?.next)return;
+    const next=refill.next;
+    try{for(const t of refill.updates)next.diff(t,t.E)}
+    catch{refill=undefined;status('擴充快照過舊');return}
+    refill.updates=[];
+    if(next.seq!>book.seq!)return;
+    refill=undefined;
+    if(next.seq!==book.seq||Math.min(next.raw.A.size,next.raw.B.size)<100)return;
+    // At the same sequence every price inside the overlap (including
+    // absent levels) must agree. Never smooth over an inconsistent book.
+    const low=Math.max(next.low,book.low),high=Math.min(next.high,book.high);
+    for(const side of ['B','A'] as const){
+      const a=book.raw[side],b=next.raw[side];
+      if(book.bbo[side]!==next.bbo[side]||
+         [...a,...b].some(([p])=>p>=low&&p<=high&&a.get(p)!==b.get(p))){
+        recover('同序快照不符');return;
+      }
+    }
+    // Preserve object identity, queue analytics and the live scoring clock.
+    book.low=next.low;book.high=next.high;book.levels=next.levels;book.raw=next.raw;
+    refreshed++;status('深度已銜接');
+  }
+  function extend(b:PerpetualBook,t:DepthUpdate,now:number){
+    if(refill){
+      if(refill.updates.length>=256){refill.token.abort();refill=undefined;return}
+      refill.updates.push(t);align();return;
+    }
+    if(Math.min(b.raw.A.size,b.raw.B.size)>=500||now<Math.max(refreshAfter,retryAfter))return;
+    refreshAfter=now+5000;
+    const token=new AbortController();
+    refill={token,updates:[t]};
+    load(token.signal).then(data=>{
+      if(refill?.token!==token)return;
+      refill.next=snapshot(data);align();
+    }).catch(e=>{
+      if(refill?.token!==token)return;
+      refill=undefined;
+      if(/HTTP (429|418)/.test(String(e)))retryAfter=Date.now()+60000;
+      status('擴充失敗，原深度仍有效');
+    });
+  }
+  function bridge(){
+    if(!seed)return;
+    const b=seed;
+    let latest:DepthUpdate|undefined;
+    for(const t of queue){
+      if(t.u<b.seq!||b.frames&&t.u===b.seq)continue;
+      if(b.frames?t.pu!==b.seq:t.U>b.seq!&&t.pu!==b.seq){
+        if(b.frames)gaps++;
+        recover(b.frames?'增量缺序':'快照過舊');return;
+      }
+      try{b.diff(t,t.E)}catch{recover('快照銜接失敗');return}
+      latest=t;
+    }
+    queue=[];
+    if(!latest)return; // Snapshot ahead of stream. Keep it until an update covers it.
+    if(Date.now()-latest.T>=1500){status('等待新深度');return}
+    try{check(b)}catch{recover('快照深度不足');return}
+    seed=null;book=b;lastTs=latest.T;failures=0;
+    // Never replay stale frames into live scenarios or attribute pre-snapshot
+    // size to a fresh add. The first frame is a new baseline.
+    publish(b,latest,true,{B:new Set(),A:new Set(),ms:latest.T},[]);
+    status('深度已銜接');
+  }
+  async function fetchSeed(){
+    if(!connected||request||timer!==undefined||seed||book||!queue.length)return;
+    // A new socket must not bypass a REST rate limit.
+    const remaining=retryAfter-Date.now();
+    if(remaining>0){schedule(remaining);return}
+    if(failures)retries++;
+    const token=request=new AbortController();
+    status('讀取深度快照');
+    try{
+      const data=await load(token.signal);
+      if(request!==token)return;
+      seed=snapshot(data);request=undefined;
+    }catch(e){
+      if(request!==token)return;
+      request=undefined;
+      const code=String(e).match(/HTTP (\d{3})/)?.[1];
+      recover(code?'快照 HTTP '+code:'快照失敗',code==='429'||code==='418'?60000:0);return;
+    }
+    bridge();
+  }
+  function transport(open:boolean){
+    connected=open;
+    if(!open){
+      disconnects++;lastReason='連線中斷';discard();queue=[];
+      request?.abort();request=undefined;clearTimeout(timer);timer=undefined;
+    }
+    status(open?'等候深度':'等候重連');
+  }
+  function receive(t:DepthUpdate){
+    if(!connected)return;
+    const now=Date.now();
+    if(t.s!=='BTCUSDT'||t.e!=='depthUpdate'||![t.U,t.u,t.pu,t.E,t.T].every(Number.isSafeInteger)||
+       t.U>t.u||!Array.isArray(t.a)||!Array.isArray(t.b)||t.T>now+250||Math.abs(now-t.E)>15000){
+      queue=[];recover('深度資料異常');return;
+    }
+    if(book){
+      if(t.u<=book.seq!)return;
+      if(t.pu!==book.seq){gaps++;queue=[t];recover('增量缺序');return}
+      if(t.T<lastTs){queue=[t];recover('時間倒退');return}
+      if(now-t.T>=1500||t.T-lastTs>=1500){
+        // The book can catch up if pu is intact. The live observations cannot:
+        // clear them immediately and resume in a new session with a fresh quote.
+        const held=book;discard();seed=held;lastReason='深度延遲';
+        queue=[t];bridge();return;
+      }
+      const fresh:FreshPrices={B:new Set(),A:new Set(),ms:t.T},changes:PriceChange[]=[];
+      try{
+        for(const [side,rows] of [['B',t.b],['A',t.a]] as const){
+          for(const [px,q] of rows){
+            const p=+px,old=book.raw[side].get(p)||0;
+            if(+q>0&&!old)fresh[side].add(p);
+            const diff=Math.round(+q*1e8)-old;
+            if(diff&&p>=book.low&&p<=book.high)changes.push({p,diff,dir:side==='B'?1:-1});
+          }
+        }
+        book.diff(t,t.E);
+      }catch{recover('深度越界、交叉或格式異常');return}
+      try{check(book)}catch{recover('單側不足 100 檔');return}
+      lastTs=t.T;publish(book,t,false,fresh,changes);
+      extend(book,t,now);return;
+    }
+    if(queue.length>=256)queue.shift();
+    queue.push(t);
+    if(seed)bridge();else if(!request&&timer===undefined)void fetchSeed();
+  }
+  return {receive,transport};
+}
 const futuresDesk=(()=>{
   const five=300000,sym='BTCUSDT',up='#39d7ac',down='#ff5478',blue='#59cafa';
   type DerivTab='oi'|'delta'|'fund'|'past';
@@ -126,7 +303,7 @@ const futuresDesk=(()=>{
   }
   function pause(){
     if(!desk)return;
-    pastDepth.stop();active?.abort();active=null;smartDOM.clear();smartDOM.resetTape();desk.depth=null;desk.listening=false;recognition.stopped();
+    $('depthHealth').hidden=true;pastDepth.stop();active?.abort();active=null;smartDOM.clear();smartDOM.resetTape();desk.depth=null;desk.listening=false;recognition.stopped();
     put('mapState','已停止');ticker();
   }
   function resume(){
@@ -140,7 +317,7 @@ const futuresDesk=(()=>{
       run();
     }
     // T is the payload the stream documents. Each receiver checks the fields it relies on.
-    function socket<T>(path:string,receive:(data:T,fail:()=>void)=>void,status:(open:boolean)=>void,check=0){
+    function socket<T>(path:string,receive:(data:T)=>void,status:(open:boolean)=>void,check=0){
       let attempt=0;
       function connect(){
         let ws:WebSocket|undefined,last=Date.now(),closed=false,timer:Timer|undefined;
@@ -157,7 +334,7 @@ const futuresDesk=(()=>{
           ws.onerror=ws.onclose=end;
           ws.onopen=()=>status(true);
           ws.onmessage=e=>{
-            try{const a:T=JSON.parse(e.data);last=Date.now();attempt=0;receive(a,end)}
+            try{const a:T=JSON.parse(e.data);last=Date.now();receive(a);attempt=0}
             catch{end()}
           };
           if(check)timer=setInterval(()=>{if(Date.now()-last>check)end()},2000);
@@ -216,46 +393,21 @@ const futuresDesk=(()=>{
       if(d.liq.length>5000){d.liq.shift();d.seen.delete(d.seen.values().next().value!)}
       ticker();log();if(stocked)paintFootprint();
     },on=>{d.listening=on;if(on)d.since??=Date.now();if(valid())ticker()});
-    let pending:DepthUpdate[]=[],generation=0,loading=false;
-    socket<DepthUpdate>('public/ws/btcusdt@depth@100ms',(a,fail)=>{
-      if(a.s!==sym||a.e!=='depthUpdate'||!Number.isSafeInteger(a.E)||Math.abs(Date.now()-a.E)>15000)throw Error();
-      function accept(book:PerpetualBook,t:DepthUpdate){
-        const seq=book.seq;
-        // Track actual insertions even when the previous tenth price moves.
-        const fresh:FreshPrices={B:new Set(),A:new Set(),ms:t.T},changes:PriceChange[]=[];
-        for(const [side,rows] of [['B',t.b],['A',t.a]] as const){
-          for(const [px,q] of rows){
-            const p=+px,old=book.raw[side].get(p)||0;
-            if(+q>0&&!old)fresh[side].add(p);
-            const diff=Math.round(+q*1e8)-old;
-            if(diff&&p>=book.low&&p<=book.high)changes.push({p,diff,dir:side==='B'?1:-1});
-          }
-        }
-        book.diff(t,t.E);
-        if(book.frames&&seq!==book.seq){
-          if(book.raw.B.size<100||book.raw.A.size<100)throw Error('深度範圍不足，重新同步');
-          d.wallFlow.depth(d.session!,t,changes);
-          smartDOM.capture(d,book,t.E,fresh);
-        }
-        if(book.frames&&t.u===book.seq){
-          const last=d.frames.at(-1);
-          const full=!last||last.session!==d.session||t.E-last.ms>=450;
-          if(full||depthHistory.memoryOnly)sample(d,book,t.E,full);
-        }
-      }
-      if(d.depth){accept(d.depth,a);return}
-      pending.push(a);if(loading)return;
-      loading=true;const token=generation;
-      recentApi<DepthSnapshot>('depth?symbol=BTCUSDT&limit=1000',sig).then(data=>{
-        if(!valid()||generation!==token)return;
-        const b=new PerpetualBook();
-        // Snapshot history is bounded separately, avoid accumulating Flow logs.
-        b.flow={record(){},move(){}} as unknown as Flow;
-        b.snapshot(data,Date.now());d.session=(d.session||0)+1;
-        for(const t of pending)accept(b,t);
-        pending=[];d.depth=b;
-      }).catch(()=>{if(valid()&&generation===token)fail()});
-    },()=>{generation++;pending=[];loading=false;d.depth=null;mbpPanel.breakDepth();smartDOM.clear()},8000);
+    const sync=futuresDepthSync(
+      signal=>recentApi<DepthSnapshot>('depth?symbol=BTCUSDT&limit=1000',signal),
+      (book,t,first,fresh,changes)=>{
+        if(first){d.session=(d.session||0)+1;d.depth=book}
+        d.wallFlow.depth(d.session!,t,changes);
+        smartDOM.capture(d,book,t.E,fresh);
+        const last=d.frames.at(-1);
+        const full=first||!last||last.session!==d.session||t.E-last.ms>=450;
+        if(full||depthHistory.memoryOnly)sample(d,book,t.E,full);
+      },
+      ()=>{d.depth=null;currentFrame=undefined;mbpPanel.breakDepth();smartDOM.clear()},
+      message=>{if(valid())put('depthHealth',message)}
+    );
+    $('depthHealth').hidden=false;
+    socket<DepthUpdate>('public/ws/btcusdt@depth@100ms',sync.receive,sync.transport,8000);
     repeat(()=>{terminalUI.status(d.book);ticker();heat();recognition.update(d);smartDOM.tick()},500);
   }
   let currentFrame:DepthSample|undefined;

@@ -3,7 +3,9 @@
 // break above resistance is -1. trade() is O(1). Every judgement runs in depth() on data already received.
 
 type LiveKind='breakout'|'falseBreak'|'defense'|'continuation'|'reversal'|'vacuum'|'stopReversal';
-interface LiveDecision {keep:boolean;reason:string;facts:string[]}
+/** previousKeep is the common gate alone on the same data. It equals keep wherever no scenario gate applies. */
+interface LiveDecision {keep:boolean;previousKeep:boolean;reason:string;facts:string[]}
+type LiveVeto='data'|'spread'|'flow'|'move'|'book'|'wall'|'trend'|'profile'|'retreat';
 interface LiveSignal {
   decision?:LiveDecision;
   kind:LiveKind;dir:1|-1;phase:'forming'|'confirmed'|'invalidated';ts:number;price:number;level:number;evidence:string[];id:string;
@@ -159,11 +161,10 @@ const LiveScenarios={
       ended.set(t.sig.kind+t.sig.dir,{ts,level:t.sig.level});
       active=active.filter(a=>a!==t);
     }
-    function confirm(t:LiveTrack,ts:number,more:string[]){
+    function confirm(t:LiveTrack,ts:number,more:string[],pulled?:LiveThin){
       // Keep the old detector running even when the new decision is to abstain.
       // Otherwise a veto would change the next candidate and bias the comparison.
-      const decision=screen(t.sig.dir,t.sig.kind);
-      t.sig.decision=decision;
+      t.sig.decision=decide(t,pulled);
       save(t,'confirmed',ts,[...t.sig.evidence,...more]);
       ended.set(t.sig.kind+t.sig.dir,{ts,level:t.sig.level});
       t.until=ts+(t.sig.kind==='vacuum'?5000:WATCH);
@@ -390,7 +391,7 @@ const LiveScenarios={
       const old=books.find(b=>b.ts>=c.ref.ts-3000)!,span=(c.ref.ts-old.ts)/1000;
       const before=span>0?Math.abs(c.ref.mid-old.mid)/span:0,speed=move/Math.max(.25,(ts-c.ref.ts)/1000);
       if(move>=3&&printed>=2&&speed>=Math.max(1.5,2*before))
-        confirm(t,ts,['中價加速至每秒 '+speed.toFixed(1)+' 跳，先前 '+before.toFixed(1),'成交價同向移動 '+printed+' 跳，深度尚未回補']);
+        confirm(t,ts,['中價加速至每秒 '+speed.toFixed(1)+' 跳，先前 '+before.toFixed(1),'成交價同向移動 '+printed+' 跳，原價位掛量仍低'],c);
     }
 
     /** Fading push in direction d, with price making a new extreme that cumulative Delta does not confirm. */
@@ -461,78 +462,138 @@ const LiveScenarios={
           '同向掛量淨增 '+num(added)+'，對側扣除成交後淨減 '+num(-against)]);
     }
 
-    // Evaluated at the current depth timestamp only, both for a raw setup
-    // and for the independent first-cross experiment. No outcome feedback.
-    function screen(d:1|-1,kind:LiveKind='breakout'):LiveDecision{
-      const facts:string[]=[],cur=books.at(-1);
-      const skip=(reason:string)=>({keep:false,reason,facts});
-      if(!ready||!cur||!last||cur.ts!==clock)return skip('成交與深度尚未同步');
+    // Evidence for every gate, read once at the current depth timestamp. No outcome feedback.
+    // The common gate stops at its first veto. A scenario gate asks for all of them.
+    function inspect(d:1|-1,kind:LiveKind,all:boolean){
+      const facts:string[]=[],vetoes:{code:LiveVeto;reason:string;facts:string[]}[]=[];
+      const stop={facts,vetoes,more:null},cur=books.at(-1);
+      // True when there is no reason to read further.
+      const veto=(code:LiveVeto,reason:string)=>{vetoes.push({code,reason,facts:facts.slice()});return !all||code==='data'};
+      if(!ready||!cur||!last||cur.ts!==clock){veto('data','成交與深度尚未同步');return stop}
       const t=cur.ts,base=books.find(b=>b.ts>=t-4000)!;
       const recent=books.filter(b=>b.ts>=t-1000);
-      if(t-base.ts<3000||recent.length<3||t-recent[0].ts<400)return skip('連續深度不足');
+      if(t-base.ts<3000||recent.length<3||t-recent[0].ts<400){veto('data','連續深度不足');return stop}
       // A failed push and the response are opposite flows. Start the response
       // at the last adverse quote extreme, excluding its incoming prints.
       const turn=kind==='defense'||kind==='falseBreak'||kind==='stopReversal'||kind==='reversal';
       let ref=base;
       if(turn)for(const b of books)if(b.ts>=base.ts&&(b.mid-ref.mid)*d<=0)ref=b;
-      const from=Math.max(t-2000,ref.ts);
-      let qty=0,same=0;
-      for(const b of books)if(b.ts>from){
-        for(const v of b.buys.values()){qty+=v;if(d===1)same+=v}
-        for(const v of b.sells.values()){qty+=v;if(d===-1)same+=v}
-      }
+      const tally=(from:number)=>{
+        let qty=0,same=0;
+        for(const b of books)if(b.ts>from){
+          for(const v of b.buys.values()){qty+=v;if(d===1)same+=v}
+          for(const v of b.sells.values()){qty+=v;if(d===-1)same+=v}
+        }
+        return {qty,same,weak:qty<Math.max(5*unit,.5*rate)||same<.55*qty};
+      };
+      const from=Math.max(t-2000,ref.ts),{qty,same,weak}=tally(from);
       const move=(cur.mid-ref.mid)*d;
       const spread=(b:LiveBook)=>b.ask.keys().next().value!-b.bid.keys().next().value!;
       const typical=recent.map(spread).sort((a,b)=>a-b)[Math.floor(recent.length/2)];
       const width=spread(cur);
       facts.push('近 '+sec(t-from)+push(d)+'佔 '+pct(share(same,qty-same))+'，中間價'+(turn?'從轉折處':'近 4 秒')+'順向 '+move+' 跳');
-      if(width>Math.max(2,typical*2))return skip('買賣價差突然擴大');
-      if(qty<Math.max(5*unit,.5*rate)||same<.55*qty)return skip('近期主動成交未支持方向');
-      if(move<1)return skip('中間價未跟進');
-      // Use the same price across snapshots. One oversized frame is not a wall.
+      if(width>Math.max(2,typical*2)&&veto('spread','買賣價差突然擴大'))return stop;
+      if(weak&&veto('flow','近期主動成交未支持方向'))return stop;
+      if(move<1&&veto('move','中間價未跟進'))return stop;
       const own=(b:LiveBook)=>d>0?b.bid:b.ask,opp=(b:LiveBook)=>d>0?b.ask:b.bid;
       const size=(side:Map<number,number>,n:number)=>{
         let sum=0,i=0;
         for(const q of side.values()){sum+=q;if(++i>=n)break}
         return sum;
       };
-      if(Math.min(cur.ask.size,cur.bid.size)<5)return skip('可見深度不足五檔');
+      if(Math.min(cur.ask.size,cur.bid.size)<5){veto('data','可見深度不足五檔');return stop}
       const near=recent.map(b=>share(size(own(b),5),size(opp(b),5)));
       const pressure=near.reduce((a,b)=>a+b,0)/near.length;
       const passive=recent.reduce((v,b)=>v+d*(b.bidNet-b.askNet),0);
       const threshold=.1*(size(cur.bid,5)+size(cur.ask,5));
       const backing=pressure>=.55||passive>=threshold;
       facts.push('近 1 秒同側前五檔佔 '+pct(pressure)+'，扣除成交後同側淨增量減對側為 '+num(passive));
-      if(pressure<=.35&&passive<=-threshold)return skip('對側掛量佔優且淨變化不利');
-      const front=opp(cur).keys().next().value!;
-      const distance=Math.max(3,Math.min(20,Math.ceil(move/2)));
-      for(const [p,q] of opp(cur)){
-        if((p-front)*d>distance)break;
-        const heavy=(b:LiveBook)=>{
-          const side=opp(b),v=side.get(p)??0;
-          if(side.size<5||v<=0)return false;
-          const first=side.keys().next().value!;
-          if((p-first)*d>distance)return false;
-          const near=Array.from(side.values()).slice(0,10);
-          return v>=Math.max(10*unit,4*near.reduce((a,b)=>a+b,0)/near.length);
-        };
-        if(heavy(cur)&&recent.filter(heavy).length>=.7*recent.length)
-          return skip('前方 '+px(p)+' 持續有大額掛單 '+num(q));
-      }
+      if(pressure<=.35&&passive<=-threshold&&veto('book','對側掛量佔優且淨變化不利'))return stop;
+      const ahead=(advance:number)=>Math.max(3,Math.min(20,Math.ceil(advance/2)));
+      // Use the same price across snapshots. One oversized frame is not a wall.
+      // Sizes are judged against their own book unless an earlier book is given as the yardstick.
+      const wall=(distance:number,scale?:LiveBook)=>{
+        const front=opp(cur).keys().next().value!,large=(b:LiveBook)=>4*size(opp(b),10)/Math.min(10,opp(b).size);
+        for(const [p,q] of opp(cur)){
+          if((p-front)*d>distance)break;
+          const heavy=(b:LiveBook)=>{
+            const side=opp(b),v=side.get(p)??0;
+            if(side.size<5||v<=0||(p-side.keys().next().value!)*d>distance)return false;
+            return v>=Math.max(10*unit,large(scale??b));
+          };
+          if(heavy(cur)&&recent.filter(heavy).length>=.7*recent.length)return '前方 '+px(p)+' 持續有大額掛單 '+num(q);
+        }
+        return '';
+      };
+      const blocked=wall(ahead(move));
+      if(blocked&&veto('wall',blocked))return stop;
       const bg=background.read(t);
       const describe=bg.trends.map(w=>w.span/60+' 分'+(w.dir>0?'偏多':w.dir<0?'偏空':'盤整')+'（淨主動量 '+pct(w.delta)+'）');
       facts.push(describe.join(' · ')||'長週期資料累積中，僅依短線判讀');
-      if(bg.trends.some(w=>w.dir===-d))return skip('價格趨勢與累計 Delta 同時逆向');
-      const barrier=bg.levels.filter(l=>(l.price-last)*d>0&&(l.price-last)*d<=distance)
-        .sort((a,b)=>(a.price-b.price)*d)[0];
+      if(bg.trends.some(w=>w.dir===-d)&&veto('trend','價格趨勢與累計 Delta 同時逆向'))return stop;
+      const profile=(distance:number)=>bg.levels.filter(l=>(l.price-last)*d>0&&(l.price-last)*d<=distance)
+        .sort((a,b)=>(a.price-b.price)*d)[0] as LiveLevel|undefined;
+      const barrier=profile(ahead(move));
       if(barrier){
         facts.push('前方成交分佈 '+barrier.name+' '+px(barrier.price));
-        if(!backing)return skip('逼近成交分佈關鍵位，掛單未配合');
+        if(!backing&&veto('profile','逼近成交分佈關鍵位，掛單未配合'))return stop;
       }
       // A large recent impulse alone is not permission to chase the tail.
       const peak=Math.max(...recent.filter(b=>b.ts>=ref.ts).map(b=>b.mid*d));
-      if(peak-cur.mid*d>=Math.max(2,.5*move))return skip('價格已從近期極值明顯回撤');
-      return {keep:true,reason:backing?'成交、價格與掛單同向':'成交與價格同向，掛單未明顯阻擋',facts};
+      if(peak-cur.mid*d>=Math.max(2,.5*move)&&veto('retreat','價格已從近期極值明顯回撤'))return stop;
+      return {facts,vetoes,more:{cur,move,backing,tally,ahead,wall,profile}};
+    }
+    function common(e:ReturnType<typeof inspect>):LiveDecision{
+      const v=e.vetoes[0];
+      if(v)return {keep:false,previousKeep:false,reason:v.reason,facts:v.facts};
+      return {keep:true,previousKeep:true,reason:e.more?.backing?'成交、價格與掛單同向':'成交與價格同向，掛單未明顯阻擋',facts:e.facts};
+    }
+    // The common gate by direction alone, for the independent first-cross experiment.
+    function screen(d:1|-1){return common(inspect(d,'breakout',false))}
+
+    /** Opposing size within the distance of the ten levels ahead of the quote before the pull, then and now. */
+    function room(ref:LiveBook,cur:LiveBook,d:1|-1){
+      const side=(b:LiveBook)=>d>0?b.ask:b.bid,front=(b:LiveBook)=>side(b).keys().next().value!;
+      const tenth=Array.from(side(ref).keys()).slice(0,10).at(-1)!;
+      // Compare only what both books show.
+      const span=Math.min((tenth-front(ref))*d,((d>0?cur.askEnd:cur.bidEnd)-front(cur))*d);
+      const sum=(b:LiveBook)=>{let v=0;for(const [p,q] of side(b))if((p-front(b))*d<=span)v+=q;return v};
+      return {span,before:sum(ref),after:sum(cur)};
+    }
+    // The common gate measures the last 2 and 4 seconds, whatever the scenario. A breakout confirms after standing
+    // outside its level, when a fresh advance is no longer due. A vacuum starts at the pull, so what came before it says
+    // nothing. Both are measured from their own origin here. Spread, opposing book, wall and trend still veto.
+    function decide(t:LiveTrack,pulled?:LiveThin):LiveDecision{
+      const {kind,dir:d,level}=t.sig,own=kind==='breakout'||!!pulled,e=inspect(d,kind,own),old=common(e),m=e.more;
+      if(!own||!m)return old;
+      const start=pulled?pulled.ref.mid:level,since=pulled?pulled.ref.ts:t.opened,progress=(m.cur.mid-start)*d;
+      let peak=progress;
+      for(const b of books)if(b.ts>=since)peak=Math.max(peak,(b.mid-start)*d);
+      const facts=e.facts.slice(),paused=e.vetoes.some(v=>v.code==='move'||v.code==='retreat');
+      facts.push('中間價'+(pulled?'自撤量前推進 ':'在關鍵位外 ')+progress+' 跳，期間最多 '+peak+' 跳');
+      const left=pulled?room(pulled.ref,m.cur,d):null,follow=pulled?m.tally(Math.max(m.cur.ts-2000,pulled.since)):null;
+      if(left&&follow)facts.push('報價前方 '+left.span+' 跳內掛單為撤量前的 '+pct(left.after/left.before)+
+        '，撤量後'+push(d)+' '+num(follow.same)+'，佔 '+pct(share(follow.same,follow.qty-follow.same)));
+      const reject=()=>{
+        const hard=e.vetoes.find(v=>v.code==='spread'||v.code==='book'||v.code==='trend'||v.code==='flow'&&!pulled);
+        if(hard)return hard.reason;
+        // The look-ahead covers the whole advance. In a vacuum every ordinary order towers over what is left of the
+        // book, so the yardstick is the book before the pull.
+        const distance=m.ahead(Math.max(m.move,progress)),blocked=m.wall(distance,pulled?.ref),barrier=m.profile(distance);
+        if(blocked)return blocked;
+        // Prices the quote has passed look pulled in drain(), even when the orders only moved along with it.
+        // The pull itself was defined as losing half, so getting half back ends it.
+        if(left&&left.after>.5*left.before)return '新報價前方掛量仍超過原先一半';
+        if(follow?.weak)return '撤量後主動成交未跟進';
+        if(barrier&&!m.backing)return '逼近成交分佈 '+barrier.name+' '+px(barrier.price)+'，掛單未配合';
+        if(progress<1||peak-progress>=Math.max(2,.5*progress))return (pulled?'撤量':'突破')+'後的推進已明顯回吐';
+        if(paused&&!m.backing)return '價格暫停推進，同側掛單也未支撐';
+        return '';
+      };
+      const why=reject(),keep=!why;
+      if(keep!==old.keep)facts.push('前版共同篩選'+(old.keep?'會通過':'會略過，因'+old.reason));
+      return {keep,previousKeep:old.keep,facts,
+        reason:why||(pulled?'對側撤量未補回，主動成交跟進':paused?'站穩關鍵位外側，同側掛單支撐':'突破後成交與價格延續')};
     }
 
     return {
