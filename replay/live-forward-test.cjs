@@ -1,0 +1,265 @@
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path'),v8=require('node:v8'),vm=require('node:vm');
+const {stripTypeScriptTypes}=require('node:module');
+
+// Reads the TypeScript source, so this runs before replay/compile.mjs has written the classic script.
+function load(){
+  const code=stripTypeScriptTypes(fs.readFileSync(path.join(__dirname,'src/live-forward.ts'),'utf8'));
+  const module={exports:{}};
+  vm.runInNewContext(code,{module});
+  return module.exports;
+}
+const LiveForward=load();
+const T=1.8e12,P=20000,HORIZONS=[10,30,60,300];
+const KINDS=['breakout','falseBreak','defense','continuation','reversal','vacuum','stopReversal'];
+const plain=x=>JSON.parse(JSON.stringify(x));
+const ZERO={wins:0,losses:0,flat:0,pending:0,excluded:0,sum:0,mfe:0,mae:0};
+
+let serial=0;
+const sig=(more={})=>({kind:'breakout',dir:1,phase:'confirmed',ts:T,price:P,level:P,evidence:[],id:'s'+serial++,...more});
+const row=(f,seconds,kind='breakout',dir)=>plain(f.rows(seconds,kind,dir))[0];
+const is=(f,seconds,want,kind='breakout',dir)=>assert.deepEqual(row(f,seconds,kind,dir),{kind,...ZERO,...want});
+const start=(...signals)=>{const f=LiveForward.create();for(const s of signals)f.signal(s);return f};
+
+const tests={
+  'empty rows cover every kind and horizon'(){
+    const f=LiveForward.create();
+    for(const h of HORIZONS)assert.deepEqual(plain(f.rows(h)),KINDS.map(kind=>({kind,...ZERO})));
+    assert.equal(f.rows(10,'vacuum').length,1);
+    for(const h of [0,20,10000,NaN])assert.throws(()=>f.rows(h),/Unsupported horizon/);
+    f.rows(10)[0].wins=9;
+    is(f,10,{});
+  },
+  'both directions mirror each other'(){
+    for(const dir of [1,-1]){
+      const f=start(sig({dir}));
+      f.trade(T+1000,P+5*dir);f.trade(T+2000,P-3*dir);f.trade(T+9000,P+2*dir);f.advance(T+10000);
+      is(f,10,{wins:1,sum:2,mfe:5,mae:3});
+      is(f,10,{wins:1,sum:2,mfe:5,mae:3},'breakout',dir);
+      is(f,10,{},'breakout',-dir);
+      is(f,10,{},'vacuum');
+      is(f,30,{pending:1});
+    }
+  },
+  'loss, flat and one-sided paths'(){
+    for(const dir of [1,-1]){
+      let f=start(sig({dir}));
+      f.trade(T+8000,P-4*dir);f.advance(T+10000);
+      is(f,10,{losses:1,sum:-4,mae:4});
+      f=start(sig({dir}));
+      f.trade(T+8000,P+4*dir);f.trade(T+9000,P);f.advance(T+10000);
+      is(f,10,{flat:1,mfe:4});
+      assert(!Object.is(f.rows(10,'breakout')[0].sum,-0));
+    }
+  },
+  'kinds and directions are added up separately'(){
+    const f=start(sig(),sig({dir:-1}),sig({kind:'vacuum'}),sig());
+    f.trade(T+9000,P+2);f.advance(T+10000);
+    is(f,10,{wins:2,losses:1,sum:2,mfe:4,mae:2});
+    is(f,10,{wins:2,sum:4,mfe:4},'breakout',1);
+    is(f,10,{losses:1,sum:-2,mae:2},'breakout',-1);
+    is(f,10,{wins:1,sum:2,mfe:2},'vacuum');
+    assert.deepEqual(plain(f.rows(10)).map(r=>r.kind),KINDS);
+    assert.deepEqual(plain(f.rows(10,undefined,-1)).map(r=>r.losses),[1,0,0,0,0,0,0]);
+  },
+  'every trade in the last millisecond counts, none after it'(){
+    const f=start(sig());
+    f.trade(T+9000,P+1);f.trade(T+10000,P+7);f.trade(T+10000,P-2);f.trade(T+10000,P+3);
+    is(f,10,{pending:1});
+    f.trade(T+10001,P+50);
+    is(f,10,{wins:1,sum:3,mfe:7,mae:2});
+    f.trade(T+29000,P-60);f.advance(T+30000);
+    is(f,30,{losses:1,sum:-60,mfe:50,mae:60});
+    is(f,10,{wins:1,sum:3,mfe:7,mae:2});
+  },
+  'a depth update settles on the deadline but not before'(){
+    const f=start(sig());
+    f.trade(T+9000,P+1);f.advance(T+9999);
+    is(f,10,{pending:1});
+    f.advance(T+10000);
+    is(f,10,{wins:1,sum:1,mfe:1});
+    f.trade(T+10000,P+9);f.advance(T+10000);
+    is(f,10,{wins:1,sum:1,mfe:1});
+  },
+  'only trades received after the signal count'(){
+    const f=LiveForward.create();
+    f.trade(T-500,P+90);f.trade(T,P-90);
+    f.signal(sig());
+    f.trade(T,P+1);f.trade(T+9000,P);f.advance(T+10000);
+    is(f,10,{flat:1,mfe:1});
+  },
+  'the last trade must be under 3 seconds old at the deadline'(){
+    for(const [age,want] of [[2999,{wins:1,sum:1,mfe:1}],[3000,{excluded:1}]])for(const late of [false,true]){
+      const f=start(sig());
+      f.trade(T+10000-age,P+1);
+      if(late)f.trade(T+10001,P+1);else f.advance(T+10000);
+      is(f,10,want);
+    }
+    const f=start(sig());
+    f.advance(T+10000);
+    is(f,10,{excluded:1});
+    is(f,30,{pending:1});
+  },
+  'four horizons settle on their own prices'(){
+    for(const how of ['advance','trade']){
+      const f=start(sig());
+      HORIZONS.forEach((h,i)=>{
+        f.trade(T+h*1000-1,P+(i%2?-1:1)*(i+1));
+        f[how](T+h*1000+(how==='trade'?1:0),P);
+      });
+      is(f,10,{wins:1,sum:1,mfe:1});
+      is(f,30,{losses:1,sum:-2,mfe:1,mae:2});
+      is(f,60,{wins:1,sum:3,mfe:3,mae:2});
+      is(f,300,{losses:1,sum:-4,mfe:3,mae:4});
+    }
+  },
+  'one late update settles every horizon it passed'(){
+    const f=start(sig());
+    f.trade(T+9000,P+1);f.advance(T+70000);
+    is(f,10,{wins:1,sum:1,mfe:1});
+    is(f,30,{excluded:1});is(f,60,{excluded:1});is(f,300,{pending:1});
+  },
+  'invalidation does not stop the observation'(){
+    const s=sig(),f=start(sig({phase:'forming'}),sig({phase:'invalidated'}),{...s,phase:'forming'});
+    is(f,10,{});
+    f.signal(s);
+    f.trade(T+1000,P-6);
+    f.signal({...s,phase:'invalidated',ts:T+1000,price:P-6});
+    f.trade(T+9000,P-8);f.advance(T+10000);
+    is(f,10,{losses:1,sum:-8,mae:8});
+    is(f,300,{pending:1});
+  },
+  'a repeated id keeps its first price and time'(){
+    const s=sig(),f=start(s,s);
+    f.trade(T+1000,P+4);
+    f.signal({...s,ts:T+1000,price:P+4});
+    f.trade(T+9000,P+5);f.advance(T+10000);
+    f.signal(s);
+    is(f,10,{wins:1,sum:5,mfe:5});
+    is(f,300,{pending:1});
+  },
+  'a gap excludes what is open and keeps what is done'(){
+    const s=sig(),f=start(s);
+    f.trade(T+9000,P+2);f.advance(T+10000);
+    f.gap();f.gap();
+    is(f,10,{wins:1,sum:2,mfe:2});
+    for(const h of [30,60,300])is(f,h,{excluded:1});
+    f.signal(s);
+    f.trade(T+20000,P+99);f.advance(T+30000);
+    is(f,30,{excluded:1});
+    f.signal(sig({ts:T+30000,price:P+99}));
+    f.trade(T+39000,P+98);f.advance(T+40000);
+    is(f,10,{wins:1,losses:1,sum:1,mfe:2,mae:1});
+  },
+  'a signal that already missed trades is excluded'(){
+    const f=LiveForward.create();
+    f.trade(T+1,P);f.signal(sig());
+    for(const h of HORIZONS)is(f,h,{excluded:1});
+    f.advance(T+500);f.gap();f.signal(sig({ts:T+400}));
+    for(const h of HORIZONS)is(f,h,{excluded:2});
+    f.signal(sig({ts:T+500}));
+    for(const h of HORIZONS)is(f,h,{excluded:2,pending:1});
+  },
+  'time running backwards and broken values end the path'(){
+    for(const hit of [f=>f.trade(T+4000,P),f=>f.advance(T+4000),f=>f.trade(NaN,P),f=>f.trade(T+6000,P+.5),f=>f.advance(NaN)]){
+      const f=start(sig());
+      f.trade(T+5000,P+1);hit(f);
+      for(const h of HORIZONS)is(f,h,{excluded:1});
+      f.signal(sig({ts:T+6000}));
+      f.trade(T+15000,P+1);f.advance(T+16000);
+      is(f,10,{excluded:1,wins:1,sum:1,mfe:1});
+    }
+    const f=start(sig({ts:NaN}),sig({price:NaN}),sig({price:P+.5}));
+    is(f,10,{});
+  },
+  'reset clears totals, ids and time'(){
+    const s=sig(),f=start(s);
+    f.trade(T+9000,P+2);f.advance(T+10000);f.reset();
+    for(const h of HORIZONS)assert.deepEqual(plain(f.rows(h)),KINDS.map(kind=>({kind,...ZERO})));
+    f.signal(s);f.trade(T+9000,P-1);f.advance(T+10000);
+    is(f,10,{losses:1,sum:-1,mae:1});
+    is(start(),10,{});
+  },
+  'random streams match a reference that keeps every trade'(){
+    let seed=7;
+    const rnd=n=>(seed=(seed*48271)%2147483647)%n;
+    for(let run=0;run<40;run++){
+      const f=LiveForward.create(),signals=[],trades=[];
+      let ts=T,price=P,order=0,closed=0;
+      // Steps of 100 ms put many events on exact deadlines and on the same millisecond.
+      while(ts<T+400000){
+        ts+=100*(rnd(20)?rnd(5):rnd(37));
+        if(rnd(4)){
+          // A depth update already closed this millisecond.
+          if(ts===closed)ts+=100;
+          price+=rnd(7)-3;trades.push({ts,price,order:order++});f.trade(ts,price);
+        }else{
+          f.advance(ts);closed=ts;
+          if(!rnd(6)){
+            const s=sig({ts,price,kind:KINDS[rnd(7)],dir:rnd(2)?1:-1});
+            signals.push({...s,order:order++});f.signal(s);
+          }else if(signals.length)f.signal({...signals[rnd(signals.length)],phase:rnd(2)?'confirmed':'invalidated'});
+        }
+      }
+      f.advance(ts);
+      for(const h of HORIZONS)for(const dir of [1,-1]){
+        const want=Object.fromEntries(KINDS.map(k=>[k,{kind:k,...ZERO}]));
+        for(const s of signals.filter(s=>s.dir===dir)){
+          const end=s.ts+h*1000,r=want[s.kind];
+          if(end>ts){r.pending++;continue}
+          const seen=trades.filter(t=>t.order>s.order&&t.ts<=end),final=seen.at(-1);
+          if(!final||end-final.ts>=3000){r.excluded++;continue}
+          const moves=[0,...seen.map(t=>(t.price-s.price)*dir)],move=moves.at(-1);
+          r[move>0?'wins':move<0?'losses':'flat']++;
+          r.sum+=move;r.mfe+=Math.max(...moves);r.mae-=Math.min(...moves);
+        }
+        assert.deepEqual(plain(f.rows(h,undefined,dir)),Object.values(want).map(r=>({...r,mae:r.mae||0})),'run '+run+' '+h+'s '+dir);
+      }
+    }
+  },
+  'open samples are capped and the excess is reported'(){
+    const f=LiveForward.create();
+    for(let i=0;i<600;i++)f.signal(sig());
+    for(const h of HORIZONS)is(f,h,{pending:512,excluded:88});
+  },
+  'an id that is still being sent is never forgotten'(){
+    const f=LiveForward.create(),s=sig({kind:'vacuum'});
+    f.signal(s);
+    for(let i=0;i<2000;i++){f.signal(sig());f.signal(s)}
+    is(f,10,{pending:1},'vacuum');
+  },
+  'only the latest 512 ids are remembered'(){
+    for(const [newer,want] of [[511,{excluded:1}],[512,{excluded:1,pending:1}]]){
+      const s=sig({kind:'vacuum'}),f=start(s);
+      for(let i=0;i<newer;i++)f.signal(sig());
+      f.gap();f.signal(s);
+      is(f,10,want,'vacuum');
+    }
+  },
+  'memory and cost stay flat over a long session'(){
+    v8.setFlagsFromString('--expose_gc');
+    const gc=vm.runInNewContext('gc'),f=LiveForward.create();
+    let ts=T,signals=0;
+    const run=n=>{
+      for(let i=0;i<n;i++){
+        ts+=10;f.trade(ts,P+i%9);
+        if(i%25===0)f.advance(ts);
+        if(i%200===0){f.signal(sig({ts,kind:KINDS[signals%7],dir:signals%2?1:-1}));signals++}
+      }
+      gc();gc();return process.memoryUsage().heapUsed;
+    };
+    const before=run(100000),began=process.hrtime.bigint(),after=run(1000000);
+    const ms=Number(process.hrtime.bigint()-began)/1e6;
+    assert(after-before<1e6,'heap grew by '+(after-before)+' bytes');
+    assert(ms<10000,'1 million trades took '+ms+' ms');
+    for(const h of HORIZONS){
+      const all=plain(f.rows(h)).reduce((n,r)=>n+r.wins+r.losses+r.flat+r.pending+r.excluded,0);
+      assert.equal(all,signals);
+    }
+    console.log('  1 million trades in '+Math.round(ms)+' ms, heap change '+Math.round((after-before)/1024)+' KiB');
+  }
+};
+for(const [name,run] of Object.entries(tests)){
+  try{run()}catch(e){e.message=name+': '+e.message;throw e}
+}
+console.log('live-forward: '+Object.keys(tests).length+' tests passed');

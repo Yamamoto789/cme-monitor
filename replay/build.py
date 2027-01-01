@@ -52,7 +52,7 @@ def read_events():
 def template():
     html = (HERE / "view.html").read_text().replace("/* IDENTIFY STYLES */", (HERE / "identify.css").read_text())
     html = html.replace("/* TERMINAL STYLES */", (HERE / "terminal.css").read_text())
-    for name in ("flow","history","store","analytics","metrics","detectors","studies","engine","binance","contracts","charts","grid-renderer","footprint","navigation","overlays","chart-tools","layers","desk","panes","workspace","archive","agent","tick-range","online","day-tape","day-depth","l2-book","l2-analysis","l2-panel","trade-behaviors","event-study","behavior-panel","day","month","continuous","wall-flow","identify","signal-check","level-flow","sequence","dom-flow","joint","historical-depth","depth-window","depth-history","mbp-signals","mbp-panel","inline-dom","smart-dom","terminal","futures","pro-desk","conditions","mbo-lab","focus","dxfeed","app"):
+    for name in ("flow","history","store","analytics","metrics","detectors","studies","engine","binance","contracts","charts","grid-renderer","footprint","navigation","overlays","chart-tools","layers","desk","panes","workspace","archive","agent","tick-range","online","day-tape","day-depth","l2-book","l2-analysis","l2-panel","trade-behaviors","event-study","behavior-panel","day","month","continuous","wall-flow","identify","signal-check","level-flow","sequence","dom-flow","joint","historical-depth","depth-window","depth-history","mbp-signals","live-scenarios","live-forward","live-panel","mbp-panel","inline-dom","smart-dom","terminal","futures","pro-desk","conditions","mbo-lab","focus","dxfeed","app"):
         html = html.replace(f"/* {name.upper()} */", (HERE / f"{name}.js").read_text())
     return html
 

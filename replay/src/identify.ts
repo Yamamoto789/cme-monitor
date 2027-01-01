@@ -717,5 +717,5 @@ const recognition=(()=>{
     if(fp.g&&(fp.g.y(p)<12||fp.g.y(p)>fp.g.bottom-12))fp.centre=p;
     render();
   }
-  return {pinDOM,open,close,enabled,on,update,stopped,minutes,mode,background,wallBands,overlay,axis,hitAt,pick,redraw:render,get threshold(){return state?.config.scanDelta??settings.scanDelta},get result(){return state?.cache}};
+  return {get customPrices(){return state?.custom??[]},pinDOM,open,close,enabled,on,update,stopped,minutes,mode,background,wallBands,overlay,axis,hitAt,pick,redraw:render,get threshold(){return state?.config.scanDelta??settings.scanDelta},get result(){return state?.cache}};
 })();

@@ -5,6 +5,9 @@ cd "$(dirname "$0")"
 npm run check
 node pack-ui.mjs
 node test-feed-contract.cjs
+node replay/live-scenarios-test.cjs
+node replay/live-forward-test.cjs
+node replay/live-panel-test.cjs
 node replay/atas-dom-test.cjs
 node replay/atas-live-check-test.cjs
 node replay/atas-session-test.cjs

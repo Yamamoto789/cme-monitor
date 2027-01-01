@@ -13,6 +13,14 @@ for (const page of [chart, pulse]) {
   assert.equal(scripts.length, 1);
   new Script(scripts[0][1]);
 }
+assert.match(chart,/const LiveScenarios=/);
+assert.match(chart,/const livePanel=/);
+assert.match(chart,/const LiveForward\s*=/);
+for(const id of ['forwardPanel','forward10','forward30','forward60','forward300','forwardSide','forwardReset'])
+  assert.equal(chart.split('id="'+id+'"').length,2);
+assert.equal(chart.match(/id="scenarioPanel"/g)?.length,1);
+for(const k of ['breakout','falseBreak','defense','continuation','reversal','vacuum','stopReversal'])
+  assert(chart.match(/<select id="scenarioFilter"[\s\S]*?<\/select>/)?.[0].includes('value="'+k+'"'));
 assert.match(chart, /class="hosted"/);
 assert.match(chart, /const events=\[\];/);
 assert.match(chart, /const midnightSample=\[\];/);

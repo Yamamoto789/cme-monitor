@@ -19,12 +19,14 @@ const mbpPanel=(()=>{
   const analyzed=new Set<number>();
   let job:Timer|undefined,epoch=0,activeMs=-1;
   function close(){
+    if(book)livePanel.close();
     clearTimeout(job);epoch++;job=undefined;activeMs=-1;
     pending.clear();analyzed.clear();historyRows.clear();hits.length=0;cached=[];
     selected=lastRows=lastEvidence='';book=engine=undefined;lastDepth=0;
   }
   function open(b:MonthBook){
     close();book=b;start=b.end+1;engine=make();
+    livePanel.open('Binance · MBP',10);
   }
   const normalized=(t:TapePrint)=>({ts:t.ms,price:t.exact,qty:t.qty/1e8,side:t.side==='B'?'buy' as const:'sell' as const,id:t.id});
   function trade(b:MonthBook,t:Tick){
@@ -32,17 +34,36 @@ const mbpPanel=(()=>{
     analyzed.add(quarterAt(t.ms));
     if(analyzed.size>192)analyzed.delete(analyzed.values().next().value!);
     engine.trade(normalized(t));
+    if(b.connected&&b.follow&&!b.stopped)
+      livePanel.trade(Date.now(),t.ms,Math.round(t.exact*10),t.qty/1e8,t.side==='B'?1:-1,t.id);
   }
   function depth(b:MonthBook,ts:number,snapshot:VisibleBook){
     if(b!==book||!b.connected||!engine||!currentFeed(ts)||!currentFeed(b.end))return;
     if(lastDepth&&(ts<lastDepth||ts-lastDepth>1500))breakDepth();
     lastDepth=ts;
     const side=(s:Side)=>Array.from(snapshot[s].seen,([p,row]):[number,number]=>[p,row.q/1e8]);
-    engine.depth({ts,bids:side('B'),asks:side('A')});
+    const bids=side('B'),asks=side('A');
+    engine.depth({ts,bids,asks});
+    if(!b.follow||b.stopped)return livePanel.clear('回看中 · 暫停即時判讀');
+    const now=Date.now();
+    if(!livePanel.ready(now,ts))return;
+    // Use only levels that were already available, independent of chart zoom.
+    const levels=recognition.customPrices.map(p=>({price:Math.round(p*10),name:'自訂價位'}));
+    const prev=b.quarters.get(quarterAt(Math.min(b.end,ts))-QUARTER);
+    if(prev&&!prev.provisional)levels.push({price:Math.round(prev.high*10),name:'前 15m 高點'},
+      {price:Math.round(prev.low*10),name:'前 15m 低點'});
+    const ticks=(rows:LivePair[])=>rows.slice(0,20).map(([p,q]):LivePair=>[Math.round(p*10),q]);
+    livePanel.depth(now,ts,ticks(bids),ticks(asks),levels,()=>{
+      for(const e of engine!.events()){
+        const buy=e.kind==='iceberg'?e.resting==='bid':e.side==='buy';
+        livePanel.hint(e.id,e.end,e.kind,Math.round(e.price*10),buy?1:-1);
+      }
+    });
   }
-  function breakDepth(){lastDepth=0;engine?.resetDepth()}
+  function breakDepth(){lastDepth=0;engine?.resetDepth();if(book)livePanel.clear('深度重新同步中')}
   function breakStream(){
     if(!engine)return;
+    livePanel.clear('成交重新同步中');
     cached=cached.concat(engine.events()).slice(-300);
     engine.reset();lastDepth=0;
   }

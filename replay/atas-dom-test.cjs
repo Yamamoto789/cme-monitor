@@ -45,7 +45,7 @@ function page(blank,atas){
     fp:{g:null},focusDesk:{state:{targets:[]}},setFpRight:(...a)=>calls.push(['right',...a]),fpPalettes:[['#sell','#buy']],
     precise:t=>'~'+t,sideName:s=>s==='B'?'買':'賣',qty:n=>n.toLocaleString('en-US'),num:n=>n.toLocaleString('en-US'),coreMode:()=>true,
     display(on){context.stocked=on},fmt:p=>(p/4).toFixed(2),stamp:t=>String(t),tag:s=>s==='B'?'green':'red',sideDelta:t=>t.side==='B'?t.qty:t.side==='A'?-t.qty:0});
-  const source=['mbp-signals','atas-audit','rithmic'].map(n=>readFileSync(join(__dirname,'src',n+'.ts'),'utf8')).join('\n');
+  const source=['mbp-signals','live-scenarios','live-forward','live-panel','atas-audit','rithmic'].map(n=>readFileSync(join(__dirname,'src',n+'.ts'),'utf8')).join('\n');
   runInContext(blank(source,node=>{throw Error('Cannot erase '+node.getText())}),context,{filename:'rithmic.ts'});
   $('fpColors').selectedIndex=0;$('source').value=atas||'ES';context.ritSelect();
   let seq=0;
@@ -145,10 +145,10 @@ function expiry(blank){
   p=open();p.$('ritStop').onclick();p.wait(500);assert(dead(p));assert(rt(p).every(t=>/已停止/.test(t)));assert(p.timers.every(t=>t.dead));
 }
 function others(blank){
-  // Rithmic keeps its own markup, its own five second rule and no extra timer.
+  // Rithmic keeps its own markup, its own five second rule and only the shared scenario expiry timer.
   const p=page(blank,''),rows=book(40),node=p.$('ritLevels');
   let ops=p.push(rows,{ticks:[[1,p.now(),100000,2,'B']],cursor:1});
-  assert.equal(p.timers.length,0);assert.equal(ops.made,0);assert.equal(node.kids.length,40);
+  assert.equal(p.timers.length,1);assert.equal(ops.made,0);assert.equal(node.kids.length,40);
   assert(node.html.startsWith('<button class="" data-price="100019" style="background-image:linear-gradient(to left,#a43b5155 45.45454545454545%,transparent 0)"><span class="green"></span><b>25004.75</b><span class="red">5</span><span>1</span></button>'));
   assert.equal(node.scrollTop,20*26-VIEW/2);assert.equal(p.$('mode').textContent,'Rithmic · RT');
   const html=node.html,at=p.now()/1000;p.wait(4000);p.push(rows,{seen:at,cursor:1});
@@ -172,6 +172,64 @@ const list=p=>p.$('ritMboList').kids.map(el=>el.kids.map(k=>k.textContent).join(
 const says=(p,id)=>p.$(id).textContent;
 const counts=p=>['ritIceN','ritSweepN','ritChainN'].map(id=>says(p,id));
 const trade=(p,seq=1,ms=p.now()-20000)=>({ticks:[[seq,ms,100000,2,'B']],cursor:seq});
+
+function liveScenarios(blank){
+  const p=page(blank,'NQ'),rows=book(120);
+  const read=expr=>JSON.parse(p.read('JSON.stringify('+expr+')'));
+  p.read(`const calls=[];
+    for(const key of ['depth','hint','trade','clear']){
+      const fn=livePanel[key];livePanel[key]=(...args)=>{calls.push([key,...args]);return fn(...args)};
+    }`);
+  const frame=(cursor,chartMs=p.now())=>({chartMs,orderMs:p.now(),depthMs:chartMs,seen:chartMs/1000,cursor});
+  p.push(rows,frame(0));
+  const [,,ts,bids,asks]=read('calls.find(c=>c[0]==="depth")');
+  assert.equal(bids.length,20);assert.equal(asks.length,20);
+  assert.equal(bids[0][0],99999);assert.equal(asks[0][0],100000);
+  p.wait(60);
+  p.push(rows,{...frame(1,ts),...trade(p,1,p.now())});
+  assert.equal(p.read('calls.filter(c=>c[0]==="depth").length'),1);
+  assert.deepEqual(read('calls.find(c=>c[0]==="trade").slice(3)'),[100000,2,1,1]);
+  p.wait(60);
+  const times={ms:p.now()-20,end:p.now()};
+  p.push(rows,{...frame(1),...feed([ice(2,{...times,side:'A'}),event(1,times)])});
+  assert.deepEqual(read('calls.filter(c=>c[0]==="hint").map(c=>c.slice(3))'),[['iceberg',99999,-1],['sweep',100004,1]]);
+  p.wait(500);assert.match(says(p,'scenarioState'),/過期/);
+  p.push(rows,{...frame(1),image:false});assert.match(says(p,'scenarioState'),/等待/);
+  p.push(null);assert.match(says(p,'scenarioState'),/重新連線/);
+  console.log('PASS live CME3 depth order, trade, passive-side and sweep hints, stale capture and disconnect');
+}
+
+function forwardBook(blank){
+  const p=page(blank,'NQ'),rows=book(60);
+  // Only the detector is stubbed. Real gateway validation, expiry and statistics stay on.
+  p.read(`let once=true;
+    LiveScenarios.create=()=>({reset(){},depth(){},trade(){},hint(){},events(){
+      if(!once)return [];
+      once=false;
+      return [{kind:'reversal',id:'short',dir:-1,phase:'confirmed',price:100000,level:100000,ts:Date.now(),evidence:[]}];
+    }});
+    livePanel.open('ATAS X · MBO',1,false)`);
+  // First capture has no eligible print. Arm the test signal on the next depth frame.
+  p.push(rows,{chartMs:p.now()});p.read('once=true');
+  for(let i=1;i<=41;i++){
+    p.wait(250);
+    p.push(rows,{chartMs:p.now(),ticks:[[i,p.now(),i===1?100000:99996,1,'A']],cursor:i});
+  }
+  p.$('forward10').onclick();
+  assert.match(says(p,'forwardCounts'),/同向 1 .*排除 0/);
+  assert.match(says(p,'forwardRange'),/順向 4.0 跳/);
+  p.wait(500);
+  p.$('forward30').onclick();
+  assert.match(says(p,'forwardCounts'),/同向 0 .*排除 1/);
+  p.push(rows,{epoch:2,chartMs:p.now()});
+  p.$('forward10').onclick();
+  assert.match(says(p,'forwardCounts'),/同向 1 .*排除 0/);
+  p.push(rows,{symbol:'NQM7',epoch:3,chartMs:p.now()});
+  assert.match(says(p,'forwardCounts'),/同向 0 .*排除 0/);
+  p.$('forward300').onclick();
+  assert.match(says(p,'forwardCounts'),/排除 0/);
+  console.log('PASS short forward validation, CME3 stale depth exclusion, same-contract reconnect and rollover isolation');
+}
 
 function panel(blank){
   const p=page(blank,'NQ'),rows=book(20),markup=p.markup.join('');
@@ -670,7 +728,7 @@ import('ts-blank-space').then(({default:blank})=>{
   p.push(rows,{chartMs:p.now(),orderMs:p.now(),depthMs:p.now()});assert(!dead(p));
   assert.match(p.$('ritInfo').textContent,/逐單 0 ms.*深度回呼 0 ms.*快照 0 ms/);
   assert.equal(p.read("isRitFeed({...rit.feed,depthMs:rit.feed.chartMs+1},'NQ')"),false);
-  retention(blank);ladder(blank);expiry(blank);others(blank);panel(blank);chart(blank);audit(blank);auditRecovery(blank);partialWarmup(blank);lateDepth(blank);stalledFrames(blank);
+  retention(blank);ladder(blank);expiry(blank);others(blank);liveScenarios(blank);forwardBook(blank);panel(blank);chart(blank);audit(blank);auditRecovery(blank);partialWarmup(blank);lateDepth(blank);stalledFrames(blank);
   console.log('PASS: ATAS X ladder keeps rows, order, scroll and selection; RT expires without a push; MBO panel and marks; Rithmic unchanged');
 }).catch(e=>{console.error(e);process.exitCode=1});
 

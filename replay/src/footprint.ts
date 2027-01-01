@@ -268,6 +268,7 @@ function paintFootprint(){
   r.ritMarks?.(c,g);
   if(unified)mbpPanel.paint(c,g);
   if(r.continuous)futuresDesk.mark(c,g);
+  if(unified||r.rit)livePanel.paint(c,g);
   c.restore();
   const axis=edge+(w-edge)/2;
   rect(edge,0,w-edge,h,'#111d2c');rect(edge,0,1,h,'#2b3c52');
@@ -485,12 +486,13 @@ fpCanvas.onpointerdown=e=>{
   // A drag can begin on an event label or a price tag. Select only on release.
   const target=r.continuous&&recognition.on()&&recognition.hitAt(pt);
   if((r.continuous||r.rit)&&beginMark(e,g,pt))return;
+  const scenario=r.rit||r.continuous&&recognition.on()?livePanel.at(pt):undefined;
   if(coreMode()){
-    const badge=focusDesk.at(pt);
+    const badge=!scenario&&focusDesk.at(pt);
     if(badge){badge.action();return}
   }else if(beginMark(e,g,pt))return;
   const signal=r.continuous&&recognition.on()?mbpPanel.at(pt):undefined;
-  fp.drag={...pt,id:e.pointerId,g,target,signal,lastX:pt.x,lastAt:performance.now(),kind:pt.x>=g.edge?'price':pt.y>=g.bottom?'time':'pan',moved:false};
+  fp.drag={...pt,id:e.pointerId,g,target,signal,scenario,lastX:pt.x,lastAt:performance.now(),kind:pt.x>=g.edge?'price':pt.y>=g.bottom?'time':'pan',moved:false};
 };
 fpCanvas.onpointermove=e=>{
   const pt=fpPoint(e),d=fp.drag;
@@ -501,7 +503,7 @@ fpCanvas.onpointermove=e=>{
     return;
   }
   fp.mouse=pt;
-  const clickable=coreMode()&&focusDesk.at(pt)||r.continuous&&recognition.on()&&(mbpPanel.at(pt)||recognition.hitAt(pt));
+  const clickable=(r.rit||r.continuous&&recognition.on())&&livePanel.at(pt)||coreMode()&&focusDesk.at(pt)||r.continuous&&recognition.on()&&(mbpPanel.at(pt)||recognition.hitAt(pt));
   fpCanvas.style.cursor=clickable?'pointer':pt.x>=fp.g.edge?'ns-resize':pt.y>=fp.g.bottom?'ew-resize':!coreMode()&&layers.tool==='pan'&&markAt(fp.g,pt)?'move':'crosshair';
   if(d){
     const dx=pt.x-d.x,dy=pt.y-d.y,g=d.g;
@@ -539,6 +541,7 @@ fpCanvas.onpointerup=e=>{
     }
     return;
   }
+  if(d.scenario)return livePanel.select(d.scenario,true);
   if(d.signal&&recognition.on())return mbpPanel.select(d.signal);
   if(d.target&&recognition.on())return recognition.pick(d.target);
   if(d.kind!=='pan')return;

@@ -213,7 +213,7 @@ interface PlotView {
 }
 interface PriceRange {centre:number;step:number}
 interface PlotDrag extends Point {
-  id:number;g:PlotView;signal?:FlowCandidate;target:ScanHit|null|undefined|false;lastX:number;lastAt:number;kind:'price'|'time'|'pan';moved:boolean;
+  id:number;g:PlotView;signal?:FlowCandidate;scenario?:string;target:ScanHit|null|undefined|false;lastX:number;lastAt:number;kind:'price'|'time'|'pan';moved:boolean;
   vertical?:boolean;speed?:number;
 }
 interface PickState {picked:number|null;pinned:number|null;focused:string|null}

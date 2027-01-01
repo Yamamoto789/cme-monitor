@@ -578,6 +578,36 @@ button.depthKey:hover,button.depthKey:focus-visible{color:#eaf5ff}
   <button id="mobileDismiss" aria-label="收合面板">收合 ⌄</button>
 </div>
 <section id="mbpInspector" hidden>
+<section id="scenarioPanel" aria-label="即時聯合識別" hidden>
+<header><strong>即時聯合識別</strong><label><input id="scenarioMarks" type="checkbox" checked>主圖標記</label></header>
+<div class="scenarioBar"><select id="scenarioFilter" aria-label="篩選即時情境">
+<option value="">全部情境</option><option value="breakout">有效突破</option><option value="falseBreak">假突破</option>
+<option value="defense">支撐與阻力</option><option value="continuation">趨勢延續</option><option value="reversal">潛在反轉</option>
+<option value="vacuum">流動性真空</option><option value="stopReversal">掃流動性後反轉</option></select>
+<span role="status" id="scenarioState"></span></div>
+<div id="scenarioList"></div><div id="scenarioDetail" hidden></div>
+<details id="forwardPanel">
+<summary>前瞻驗證 <span id="forwardBrief"></span></summary>
+<div class="forwardTools">
+<span id="forwardKind"></span>
+<select id="forwardSide" aria-label="驗證方向"><option value="">多空合計</option><option value="1">只看多方</option><option value="-1">只看空方</option></select>
+<button type="button" id="forwardReset" title="清除本次所有情境和方向的統計，重新累計">歸零</button>
+</div>
+<div class="forwardGrid"><span>期限</span><span>已驗</span><span>待驗</span><span>同向率</span><span>平均跳數</span></div>
+<div id="forwardTimes" role="group" aria-label="選擇前瞻期限">
+<button type="button" class="forwardGrid" id="forward10"></button>
+<button type="button" class="forwardGrid" id="forward30"></button>
+<button type="button" class="forwardGrid" id="forward60"></button>
+<button type="button" class="forwardGrid" id="forward300"></button>
+</div>
+<div id="forwardCounts"></div>
+<div id="forwardRange"></div>
+<div id="forwardKinds"></div>
+<div id="forwardNote">等待訊號成立</div>
+<details><summary>統計方式</summary>從條件成立時的成交價起算，到期取當時已收到的最後成交價。順著訊號方向為正，持平計入分母。最大順向與逆向幅度取各筆區間極值後平均，單位為跳。成立後失效仍追蹤，行情中斷則排除尚未到期的觀察。此頁只在記憶體累計，切換商品或重新載入會歸零。未計成本，並非交易勝率。</details>
+</details>
+<details><summary>判讀依據與限制</summary>只看連線後的主動成交與雙邊深度，參照近期高低和水平線。虛線表示形成中，實線表示條件成立，失效後移除圖標。清單保留近一分鐘內最近六筆，點選可查看依據。時間為本頁判讀時間（UTC）。停損、吸收和撤量是行為推估，條件成立不保證價格走勢。</details>
+</section>
 <div class="flowHeader"><b>訂單流候選</b><span>Binance · MBP</span></div>
 <div id="flowFilters" aria-label="顯示候選事件">
 <button data-flow="iceberg" aria-pressed="true">冰山 <b>0</b></button>
@@ -950,6 +980,9 @@ const midnightSample=/* MIDNIGHT */;
 /* DEPTH-WINDOW */
 /* DEPTH-HISTORY */
 /* MBP-SIGNALS */
+/* LIVE-SCENARIOS */
+/* LIVE-FORWARD */
+/* LIVE-PANEL */
 /* MBP-PANEL */
 /* INLINE-DOM */
 /* SMART-DOM */

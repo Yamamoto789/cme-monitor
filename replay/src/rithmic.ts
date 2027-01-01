@@ -192,6 +192,8 @@ ${atasRoot==='NQ'?'<option value="versions">新舊 MBP 掃單對照 ATAS</option
 <label><input type="checkbox" id="ritAuditCounts"> 顯示未配對與漏報筆數</label>
 <small>同類、同向、價區重疊，時間相差最多 250 ms，每筆只配一次。「價量」另要求掃單上下價及口數都相同。比率代表與參照的吻合程度。停損與冰山仍屬推估。僅本機記憶體，斷線清零。</small>
 </details><div id="ritMboNone"></div><div id="ritMboList"></div><div id="ritMboDetail" hidden></div></section>`);
+document.getElementById('ritBook')!.insertBefore($('scenarioPanel'),document.getElementById('ritHealth'));
+livePanel.open(atasRoot?'ATAS X · MBO':'Rithmic',1,!atasRoot);
 }
 let ritAudit:AtasAudit|undefined;
 let ritHeld:AtasAudit|undefined;
@@ -329,6 +331,8 @@ function ritReset(symbol:string,cause:AuditReset='manual'){
   for(const a of Object.values(ritTimings))a.length=0;
   ritHeatCut=ritPaintPending=false;ritHeatRev=ritEvicted=0;
   if(ritAuditOnly){auditSymbol=symbol;rit.feed=undefined;rit.cursor=0;return}
+  livePanel.clear();
+  sceneGaps=undefined;
   $('ritPerf').textContent='';
   if(atasRoot)$('source').selectedOptions[0].textContent=symbol+' · ATAS X · 等待行情';
   resetFootprint();rit.frames=[];rit.heatRows=0;rit.rows=[];rit.cursor=0;$('ritLevels')._rows=null;rit.selected=null;
@@ -346,6 +350,7 @@ function ritSelect(){
   if(!coreMode())$('coreToggle').click();
   clearTimeout(rit.timer);
   rit.root=$('source').value;
+  livePanel.instrument(rit.root);
   ritContinuity=undefined;ritOverWindow=0;
   rit.epoch=0;
   ritReset(rit.root);
@@ -642,6 +647,10 @@ function ritKeep(d:RitDepth,at:number,last:number){
 // Pushes can stall while this page stays open. Expire RT on the local clock, not on the next push.
 const ritWatch=atasRoot?setInterval(()=>{
   const now=Date.now();
+  if(!ritAuditOnly){
+    if(rit.feed?.chartMs&&now-rit.feed.chartMs>=500)livePanel.clear('深度過期 · 暫停判讀');
+    else livePanel.expire(now);
+  }
   if(ritBaseline&&(now-ritBaseline.at>15000||now<ritBaseline.at-250))ritBaseline=undefined;
   if(rit.feed&&!ritTime(rit.feed,now)&&ritAudit){
     if(ritDelay(rit.feed,now,true))pauseRitAudit(ritAudit);
@@ -710,6 +719,39 @@ function ritCompare(d:RitDepth,now:number,recent:boolean){
   if(carried)ritAuditHealth.carried++;
   if(!ritAuditOnly)ritAudit.render(!!held);
 }
+let sceneGaps:number|undefined;
+function ritScenarios(d:RitDepth,now:number,recent:boolean){
+  livePanel.instrument(JSON.stringify([d.system,d.symbol,!!d.player]));
+  if(d.player||d.system==='Rithmic Test')return livePanel.clear('回放或測試環境 · 暫停即時判讀');
+  if(!recent||d.stopped||!d.image||d.seen*1000>now+250)return livePanel.clear('等待有效的即時深度');
+  if(sceneGaps!==undefined&&sceneGaps!==d.gaps)livePanel.clear();
+  sceneGaps=d.gaps;
+  // Validate the capture before using its trades to settle a deadline. A duplicate
+  // capture may carry new trades, but must not advance the depth detector twice.
+  const ts=d.chartMs??Math.round(d.seen*1000);
+  const fresh=livePanel.ready(now,ts,d.chartMs?500:1500);
+  for(const [id,ms,p,q,side] of d.ticks){
+    if(side==='N'){livePanel.clear('成交方向不明 · 重新觀察');continue}
+    livePanel.trade(now,ms,p,q,side==='B'?1:-1,id);
+  }
+  if(!fresh)return;
+  // Worker sorts prices high to low. Keep nearest rows on each side, not chart buckets.
+  const mid=d.rows.findIndex(t=>t[1]==='B');
+  if(mid<1)return livePanel.clear('等待雙邊委託');
+  const bids:LivePair[]=[],asks:LivePair[]=[];
+  for(let i=mid-1;i>=0&&asks.length<20;i--)asks.push([d.rows[i][0],d.rows[i][2]]);
+  for(let i=mid;i<d.rows.length&&bids.length<20;i++){
+    if(d.rows[i][1]!=='B')return livePanel.clear('委託簿同步中');
+    bids.push([d.rows[i][0],d.rows[i][2]]);
+  }
+  livePanel.depth(now,ts,bids,asks,[],()=>{
+    for(const e of d.mbo?.events??[]){
+      // Iceberg sides are passive here. A small stop-tagged sweep is not a stop cascade.
+      const price=e.side==='B'?e.hi:e.lo;
+      livePanel.hint(String(e.id),e.end,e.kind,price,e.side==='B'?1:-1);
+    }
+  });
+}
 function ritUpdate(d:RithmicFeed,arrival=Date.now()){
   if(atasRoot){
     const h=ritAuditHealth;
@@ -741,6 +783,7 @@ function ritUpdate(d:RithmicFeed,arrival=Date.now()){
     if(!ritAuditOnly)ritMetrics(d,arrival);
     clearRitAudit('暫時未接入數據','missing');
     rit.feed=undefined;if(ritAuditOnly)return;
+    livePanel.clear('等待重新連線');
     $('mode').textContent=d.system+' · 暫時未接入數據';
     if(atasRoot)$('source').selectedOptions[0].textContent=d.symbol+' · ATAS X · 等待行情';
     return;
@@ -794,6 +837,7 @@ function ritUpdate(d:RithmicFeed,arrival=Date.now()){
     ritCompare(d,now,!!recent);
   }
   r.time=last?Math.max(last.ms,Math.floor(d.seen*1000)):0;
+  ritScenarios(d,now,!!recent);
   $('ritCount').textContent=(d.image?'深度':'局部深度')+' '+rows.length+' 價  ·  '+(atasRoot?(d.chartMs?'逐單量吻合 '+mbos+' 價':'逐單合計 '+rows.reduce((sum,row)=>sum+(row[3]||0),0)+' 筆'):'MBO 已核對 '+mbos+' 價  ·  重建 '+d.gaps+' 次');
   const max=rows.reduce((a,v)=>Math.max(a,v[2]),1);
   const frameTime=Math.floor(d.seen*1000);
@@ -867,6 +911,7 @@ function ritConnect(id:number){
 }
 function ritEnd(){
   if(rit.done)return;
+  livePanel.close();
   ritContinuity=undefined;
   rit.done=true;ritWorker?.terminate();clearTimeout(rit.timer);clearInterval(ritWatch);rit.serial++;
   fetch('/stop',{method:'POST',headers:ritHeaders,keepalive:true}).catch(()=>{});
