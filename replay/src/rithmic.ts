@@ -588,6 +588,7 @@ function ritMarks(c:Ctx,g:PlotView){
     if(y===undefined&&on)y=Math.max(2,Math.min(g.bottom-h-2,near));
     if(y===undefined)continue;
     taken.push([left,y,left+w,y+h]);
+    g.labelBoxes?.push({x:left,y,w,h});
     c.fillStyle=on?color:'#0a121ee6';c.strokeStyle=color;c.lineWidth=1;
     c.beginPath();c.roundRect(left,y,w,h,3);c.fill();c.stroke();
     c.fillStyle=on?'#0a1526':color;c.fillText(text,left+w/2,y+h/2+.5);

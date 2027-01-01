@@ -602,11 +602,20 @@ button.depthKey:hover,button.depthKey:focus-visible{color:#eaf5ff}
 </div>
 <div id="forwardCounts"></div>
 <div id="forwardRange"></div>
+<details id="controlPanel">
+<summary>基準組對照 <span id="controlState"></span></summary>
+<div class="controlGrid"><span>組別</span><span>同向／已驗</span><span>同向率</span><span>平均跳數</span></div>
+<div id="controlRows"></div>
+<div class="controlTitle">聯合識別相對基準的差值</div>
+<div id="controlDiff"></div>
+<div id="controlNote"></div>
+<details><summary>如何取樣</summary>三組都從連續行情滿 60 秒後開始計算，聯合識別筆數可能比上方少。每 10 秒預先隨機選一個時點和方向。價格突破只看最近成交價是否越過前 60 個完整秒的高低點至少 2 跳，同方向冷卻 15 秒。方向篩選套用到三組，情境只篩選聯合識別。三組的觸發時點和多空比例可能不同，不能從差值推論因果。</details>
+</details>
 <div id="forwardKinds"></div>
 <div id="forwardNote">等待訊號成立</div>
 <details><summary>統計方式</summary>從條件成立時的成交價起算，到期取當時已收到的最後成交價。順著訊號方向為正，持平計入分母。最大順向與逆向幅度取各筆區間極值後平均，單位為跳。成立後失效仍追蹤，行情中斷則排除尚未到期的觀察。此頁只在記憶體累計，切換商品或重新載入會歸零。未計成本，並非交易勝率。</details>
 </details>
-<details><summary>判讀依據與限制</summary>只看連線後的主動成交與雙邊深度，參照近期高低和水平線。虛線表示形成中，實線表示條件成立，失效後移除圖標。清單保留近一分鐘內最近六筆，點選可查看依據。時間為本頁判讀時間（UTC）。停損、吸收和撤量是行為推估，條件成立不保證價格走勢。</details>
+<details><summary>判讀依據與限制</summary>只看連線後的主動成交與雙邊深度，參照近期高低和水平線。主圖標示情境參考價，點選查看當時成交價。虛線表示形成中，實線表示條件成立，失效後移除標記。清單保留近一分鐘內最近六筆。時間為本頁判讀時間（UTC）。停損、吸收和撤量是行為推估，條件成立不保證價格走勢。</details>
 </section>
 <div class="flowHeader"><b>訂單流候選</b><span>Binance · MBP</span></div>
 <div id="flowFilters" aria-label="顯示候選事件">

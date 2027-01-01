@@ -21,7 +21,100 @@ const row=(f,seconds,kind='breakout',dir)=>plain(f.rows(seconds,kind,dir))[0];
 const is=(f,seconds,want,kind='breakout',dir)=>assert.deepEqual(row(f,seconds,kind,dir),{kind,...ZERO,...want});
 const start=(...signals)=>{const f=LiveForward.create();for(const s of signals)f.signal(s);return f};
 
+const quote=(c,ms,p=P)=>{c.trade(T+ms,p);c.advance(T+ms)};
+function warm(c,price=()=>P){
+  for(let ms=0;ms<60000;ms+=500)quote(c,ms,price(ms));
+}
 const tests={
+  'controls and joint use the same eligibility, start and deadline for long and short'(){
+    for(const d of [1,-1]){
+      const c=LiveForward.compare(()=>0);
+      warm(c);
+      c.signal(sig({ts:T+59500}));
+      assert(!c.rows(10).ready);
+      assert.equal(c.rows(10).joint[0].pending,0);
+      quote(c,60000,P+2*d);
+      const signal=sig({ts:T+60000,price:P+2*d,dir:d});
+      c.signal(signal);c.signal(signal);
+      assert(c.rows(10).ready);
+      assert.equal(c.rows(10).joint[0].pending,1);
+      assert.equal(c.rows(10).price.pending,1);
+      assert.equal(c.rows(10).random.pending,1);
+      for(let ms=61000;ms<=360000;ms+=1000)quote(c,ms,P+4*d);
+      for(const h of HORIZONS){
+        const x=c.rows(h,'breakout',d);
+        for(const p of [x.price,x.joint[0]]){
+          assert.equal(p.wins,1);assert.equal(p.sum,2);assert.equal(p.mfe,2);assert.equal(p.mae,0);
+        }
+        assert.equal(c.rows(h,'vacuum',d).joint[0].wins,0);
+        assert.equal(c.rows(h,'vacuum',d).price.wins,1);
+        assert.equal(c.rows(h,undefined,-d).price.wins,0);
+        const random=c.rows(h).random;
+        assert.equal(random.sum,2*d);
+        assert.equal(random.flat,(300-h)/10);
+        assert.equal(random.pending,h/10);
+      }
+    }
+  },
+  'random time and direction are drawn in advance, not per print or per depth frame'(){
+    const draws=[.25,.99,.75,0];
+    const c=LiveForward.compare(()=>draws.shift()??0);
+    warm(c);assert.equal(draws.length,2);
+    for(let ms=60000;ms<62500;ms+=100)quote(c,ms,P+1);
+    assert.equal(c.rows(10).random.pending,0);
+    quote(c,62500,P);
+    for(let i=0;i<40;i++)c.advance(T+62500+i);
+    assert.equal(c.rows(10,undefined,-1).random.pending,1);
+    assert.equal(c.rows(10,undefined,1).random.pending,0);
+    for(let ms=63000;ms<=72000;ms+=500)quote(c,ms,P-1);
+    c.trade(T+72501,P+20);
+    assert.equal(c.rows(10).random.sum,1,'do not count the price after the deadline');
+    for(let ms=73000;ms<=77000;ms+=500)quote(c,ms);
+    assert.equal(c.rows(10).random.pending,0);
+    quote(c,77500);
+    assert.equal(c.rows(10,undefined,1).random.pending,1);
+  },
+  'prior full seconds, strict two-tick threshold and separate directional cooldowns'(){
+    const c=LiveForward.compare(()=>.2);
+    warm(c,ms=>ms===0?P+10:P);
+    quote(c,60000,P+1);quote(c,60500,P+3);
+    assert.equal(c.rows(10).price.pending,0,'first second still in range');
+    quote(c,61000,P+4);
+    assert.equal(c.rows(10).price.pending,0,'one tick not enough');
+    quote(c,61500,P+5);quote(c,61700,P+6);
+    assert.equal(c.rows(10).price.pending,1);
+    quote(c,62000,P-2);quote(c,62500,P+8);
+    assert.equal(c.rows(10,undefined,1).price.pending,1);
+    assert.equal(c.rows(10,undefined,-1).price.pending,1);
+    for(let ms=63000;ms<=76000;ms+=500)quote(c,ms);
+    quote(c,76500,P+10);
+    assert.equal(c.rows(10,undefined,1).price.pending,1);
+    assert.equal(c.rows(10,undefined,1).price.losses,1);
+  },
+  'comparison gap excludes pending horizons, restarts warm-up and reset clears all groups'(){
+    const c=LiveForward.compare(()=>0);
+    warm(c);quote(c,60000,P+3);
+    c.signal(sig({ts:T+60000,price:P+3}));
+    for(let ms=61000;ms<=70000;ms+=1000)quote(c,ms,P+3);
+    c.gap();c.gap();
+    const done=c.rows(10),incomplete=c.rows(30);
+    for(const p of [done.random,done.price,done.joint[0]])assert.equal(p.flat,1);
+    for(const p of [incomplete.random,incomplete.price,incomplete.joint[0]]){
+      assert.equal(p.pending,0);assert(p.excluded>0);
+    }
+    quote(c,71000,P+900);assert(!c.rows(10).ready);
+    assert.equal(c.rows(10).price.pending,0);
+    c.reset();assert.deepEqual(plain(c.rows(10)),plain(LiveForward.compare().rows(10)));
+  },
+  'comparison stops on a stale print or backward time'(){
+    for(const jump of [3000,-1]){
+      const c=LiveForward.compare(()=>0);
+      warm(c);quote(c,60000,P-8);
+      c.advance(T+60000+jump);
+      const x=c.rows(10);
+      assert(!x.ready);assert.equal(x.price.excluded,1);assert.equal(x.random.excluded,1);
+    }
+  },
   'empty rows cover every kind and horizon'(){
     const f=LiveForward.create();
     for(const h of HORIZONS)assert.deepEqual(plain(f.rows(h)),KINDS.map(kind=>({kind,...ZERO})));

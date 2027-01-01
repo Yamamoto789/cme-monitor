@@ -20,7 +20,7 @@ const core={
 };
 const QUARTER=900000,quarterAt=ms=>Math.floor(ms/QUARTER)*QUARTER;
 const r={continuous:true,follow:true,connected:true,end:now,quarters:new Map()};
-const ctx=vm.createContext({$,r,clearTimeout,QUARTER,quarterAt,currentFeed:ms=>Math.abs(now-ms)<3000,
+const ctx=vm.createContext({$,r,Math:Object.create(Math,{random:{value:()=>0}}),clearTimeout,QUARTER,quarterAt,currentFeed:ms=>Math.abs(now-ms)<3000,
   Date:class extends Date{static now(){return now}},setInterval(fn){watch=fn;return 1},clearInterval(){watch=null},
   document:{createElement:()=>new El()},workspace:{notes:{items:[{kind:'line',p1:101.1}]}},recognition:{customPrices:[102.3]},
   LiveScenarios:{create:()=>core},MbpSignals:{create:()=>({depth(){},trade(){},resetDepth(){},reset(){},events:()=>hints})},
@@ -51,7 +51,8 @@ assert.match($('scenarioDetail').textContent,/100\.1.*主動買入/);
 const text=[];
 const chart=new Proxy({measureText:()=>({width:88}),fillText:(s,x,y)=>text.push({s,x,y})},{get:(o,k)=>o[k]??(()=>{})});
 const g={span:1000,edge:360,bottom:180,x:()=>300,y:p=>p===100?90:999};
-livePanel.paint(chart,g);assert.match(text[0].s,/形成中/);
+livePanel.paint(chart,g);assert.match(text[0].s,/↑ 有效突破/);assert.match(text[1].s,/形成中 · 100.0/);
+assert.equal(livePanel.at(text[1]),'test');
 const id=livePanel.at(text[0]);assert.equal(id,'test');livePanel.select(id,true);assert.equal(opened.length,1);
 events=[{...signal,ts:now,phase:'confirmed'}];now+=100;depth();
 assert.match($('scenarioList').textContent,/條件成立/);assert.equal($('scenarioList').children.length,1);
@@ -74,6 +75,24 @@ assert.match($('scenarioDetail').textContent,/成交價 250\.25/);
 text.length=0;
 livePanel.paint(chart,{...g,y:p=>p===1000?90:999});
 assert.match(text[0].s,/支撐守住/);
+assert.equal(text[1].s,'已成立 · 250.00');
+// Three signals on one tick, with a pre-existing DOM label in the nearest slot.
+const cluster=['breakout','vacuum','stopReversal'];
+events=cluster.map((kind,i)=>({...signal,kind,id:kind,ts:now,dir:i===2?-1:1,phase:'confirmed'}));
+now+=100;livePanel.depth(now,now,[[1000,2]],[[1001,1]],[],()=>{});
+const dense={...g,edge:334,bottom:262,y:()=>130,labelBoxes:[{x:145,y:118,w:136,h:24}]};
+text.length=0;livePanel.paint(chart,dense);
+assert.equal(text.length,6);
+for(const [i,kind] of cluster.entries()){
+  const title=text[2*i],price=text[2*i+1];
+  assert.equal(livePanel.at(title),kind);assert.equal(livePanel.at(price),kind);
+  assert(Math.abs(title.y+8-130)>33);
+  for(let j=0;j<i;j++)assert(Math.abs(title.y-text[2*j].y)>=47);
+}
+assert.match(text[4].s,/↓ 掃流動性後反轉/);
+assert.equal(livePanel.at({x:225,y:130}),undefined);
+$('scenarioMarks').checked=false;livePanel.paint(chart,dense);assert.equal(livePanel.at(text[0]),undefined);
+$('scenarioMarks').checked=true;
 livePanel.close();
 console.log('PASS live MBP input, price units, closed levels, passive hint direction, chart, state transitions, gaps and replay isolation');
 
@@ -120,6 +139,13 @@ while(now-started<10000)advance(6);
 advance(20); // Too late for 10 s, even though this is a favorable print.
 filter.value='breakout';filter.onchange();
 assert.deepEqual(row(10),['10 秒','1','0','0.0%','-3.0']);
+filter.value='';filter.onchange();
+$('forward10').onclick();
+assert.equal($('forwardKinds').children.length,8,'display all seven kinds even if some have no samples');
+assert.equal($('forwardKinds').children[1].dataset.sample,'small');
+assert.equal($('forwardKinds').children[1].children[1].textContent,'0 / 1');
+assert.match($('forwardKinds').textContent,/無樣本/);
+filter.value='breakout';filter.onchange();
 $('forward10').onclick();
 assert.match($('forwardRange').textContent,/順向 2.0 跳.*逆向 5.0 跳/);
 const side=$('forwardSide');
@@ -137,3 +163,43 @@ $('forwardReset').onclick();assert.equal(row(300)[1],'1');
 $('forwardReset').onclick();assert.equal(row(300)[1],'0');
 side.value='';side.onchange();filter.value='';filter.onchange();mbpPanel.close();
 console.log('PASS live Binance adapter → detector → four forward horizons, invalidation, filters, elapsed labels and reset');
+
+// Deterministic draws in the test realm only. Verify that the comparison
+// observes even a hidden kind, starts fresh on gaps and cannot add chart marks.
+ctx.LiveScenarios={create:()=>core};
+mbpPanel.open(r);now+=1000;depth();events=[];
+const baseline=i=>$('controlRows').children[i].children.map(el=>el.textContent);
+function comparisonFrame(tick,move=0,confirm=false){
+  now+=tick;print(move,1);
+  if(confirm)events=[{...signal,id:String(now),phase:'confirmed',price:20000+move,ts:now}];
+  book(move+1);
+}
+comparisonFrame(500,0,true);
+assert.match($('controlState').textContent,/待滿/);
+for(let i=1;i<120;i++)comparisonFrame(500);
+assert.match(baseline(0)[4],/待驗 0/);
+filter.value='vacuum';filter.onchange();
+comparisonFrame(500,2,true);
+assert.match($('controlState').textContent,/觀察中/);
+assert.match(baseline(0)[4],/待驗 0/);
+assert.match(baseline(1)[4],/待驗 1/);
+assert.match(baseline(2)[4],/待驗 1/);
+for(let i=1;i<=20;i++)comparisonFrame(500,3);
+$('forward10').onclick();
+assert.equal($('scenarioList').children.length,0);
+assert.deepEqual(baseline(2).slice(1,4),['1 / 1','100.0%','+1.0']);
+assert.match($('controlDiff').textContent,/尚無可比樣本/);
+filter.value='breakout';filter.onchange();
+assert.deepEqual(baseline(0).slice(1,4),['1 / 1','100.0%','+1.0']);
+assert.match($('controlDiff').textContent,/0.0 百分點.*0.0 跳/);
+assert.equal($('scenarioList').children.length,1);
+side.value='-1';side.onchange();
+for(let i=0;i<3;i++)assert.equal(baseline(i)[1],'—');
+side.value='';side.onchange();mbpPanel.breakStream();
+assert.equal(baseline(0)[1],'1 / 1');
+$('forward30').onclick();assert.match(baseline(2)[4],/排除 1/);
+$('forwardReset').onclick();$('forwardReset').onclick();
+assert.match(baseline(2)[4],/排除 0/);
+$('forward10').onclick();assert.equal(baseline(0)[1],'—');
+mbpPanel.close();
+console.log('PASS matched warm-up, independent controls, direction, scenario, deadline, gap and manual reset');

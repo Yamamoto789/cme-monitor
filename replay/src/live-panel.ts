@@ -14,12 +14,14 @@ const livePanel=(()=>{
   let timer:Timer|undefined,signals:LiveSignal[]=[],hits:{x:number;y:number;w:number;id:string}[]=[];
   const seen=new Set<string>();
   // CME chart coordinates are ticks. Only the price labels use index points.
-  const fmtPrice=(p:number)=>(p/(scale===10?10:4)).toLocaleString('en-US',{minimumFractionDigits:scale===10?1:2,maximumFractionDigits:scale===10?1:2});
+  const format=(digits:number)=>new Intl.NumberFormat('en-US',{minimumFractionDigits:digits,maximumFractionDigits:digits});
+  const btcPrice=format(1),cmePrice=format(2);
+  const fmtPrice=(p:number)=>scale===10?btcPrice.format(p/10):cmePrice.format(p/4);
   const price=(p:number)=>scale===10?p/10:p;
   const repaint=()=>{if(stocked&&fp.g&&(r.continuous||r.rit))requestPlot(true)};
   const rows=()=>signals.filter(s=>!filter.value||s.kind===filter.value);
   // Score the raw live stream independently of the chart's filter, marker limit and retention.
-  const forward=LiveForward.create();
+  const forward=LiveForward.create(),comparison=LiveForward.compare();
   const horizons=[
     {sec:10,label:'10 秒',button:$('forward10')},{sec:30,label:'30 秒',button:$('forward30')},
     {sec:60,label:'1 分',button:$('forward60')},{sec:300,label:'5 分',button:$('forward300')}
@@ -30,6 +32,12 @@ const livePanel=(()=>{
   const count=(v:Result)=>v.wins+v.losses+v.flat;
   const ratio=(v:Result)=>count(v)?(100*v.wins/count(v)).toFixed(1)+'%':'—';
   const mean=(value:number,n:number)=>n?(value>0?'+':'')+(value/n).toFixed(1):'—';
+  function aggregate(parts:Result[]){
+    return parts.reduce<Result>((v,p)=>{
+      v.wins+=p.wins;v.losses+=p.losses;v.flat+=p.flat;v.pending+=p.pending;v.excluded+=p.excluded;
+      v.sum+=p.sum;v.mfe+=p.mfe;v.mae+=p.mae;return v;
+    },{wins:0,losses:0,flat:0,pending:0,excluded:0,sum:0,mfe:0,mae:0});
+  }
   function cell(el:HTMLElement,value:string,move=0){
     const span=document.createElement('span');
     span.textContent=value;
@@ -39,17 +47,44 @@ const livePanel=(()=>{
   function disarm(now:number){
     if(armedUntil&&now>=armedUntil){armedUntil=0;reset.textContent='歸零'}
   }
+  let comparisonKey='';
+  function updateComparison(kind:LiveKind|'',dir?:1|-1){
+    const stats=comparison.rows(selected.sec,kind||undefined,dir);
+    const key=JSON.stringify([selected.sec,dir,kind,stats]);
+    if(key===comparisonKey)return;
+    comparisonKey=key;
+    const joint=aggregate(stats.joint),groups=[joint,stats.random,stats.price];
+    const names=[kind?labels[kind]:'聯合識別','隨機時點','價格突破'];
+    const body=$('controlRows'),diff=$('controlDiff');
+    body.replaceChildren();diff.replaceChildren();
+    $('controlState').textContent=selected.label+' · '+(stats.ready?'觀察中':'待滿 60 秒');
+    for(const [i,p] of groups.entries()){
+      const n=count(p),row=document.createElement('div');
+      cell(row,names[i]);cell(row,n?p.wins+' / '+n:'—');cell(row,ratio(p));cell(row,mean(p.sum,n),p.sum);
+      const note=document.createElement('small');
+      note.textContent='待驗 '+p.pending+' · 排除 '+p.excluded+' · 持平 '+p.flat;
+      row.append(note);body.append(row);
+      if(!i)continue;
+      const m=count(joint),line=document.createElement('div');
+      cell(line,'對比'+names[i]);
+      if(n&&m){
+        const pp=(joint.wins/m-p.wins/n)*100,delta=joint.sum/m-p.sum/n;
+        cell(line,mean(pp,1)+' 百分點',pp);cell(line,mean(delta,1)+' 跳',delta);
+      }else cell(line,'尚無可比樣本');
+      diff.append(line);
+    }
+    $('controlNote').textContent=groups.some(p=>count(p)>0&&count(p)<30)?
+      '有組別少於 30 筆，差值僅供觀察。':'差值為聯合識別減去各基準組。';
+  }
   function updateStats(now:number,force=false){
     disarm(now);
     if(!force&&now>=lastUpdate&&now-lastUpdate<500)return;
     lastUpdate=now;
     const kind=filter.value as LiveKind|'',dir=direction.value==='1'?1:direction.value==='-1'?-1:undefined;
+    updateComparison(kind,dir);
     const data=horizons.map(h=>{
       const parts=forward.rows(h.sec,kind||undefined,dir);
-      const total=parts.reduce<Result>((v,p)=>{
-        v.wins+=p.wins;v.losses+=p.losses;v.flat+=p.flat;v.pending+=p.pending;v.excluded+=p.excluded;
-        v.sum+=p.sum;v.mfe+=p.mfe;v.mae+=p.mae;return v;
-      },{wins:0,losses:0,flat:0,pending:0,excluded:0,sum:0,mfe:0,mae:0});
+      const total=aggregate(parts);
       return {h,total,parts};
     });
     const key=JSON.stringify([kind,dir,selected.sec,data.map(d=>d.parts)]);
@@ -65,18 +100,27 @@ const livePanel=(()=>{
       $('forwardCounts').textContent='同向 '+v.wins+' · 反向 '+v.losses+' · 持平 '+v.flat+' · 排除 '+v.excluded;
       $('forwardRange').textContent=n?'平均最大順向 '+(v.mfe/n).toFixed(1)+' 跳 · 逆向 '+(v.mae/n).toFixed(1)+' 跳':'平均最大順向 —  ·  逆向 —';
       const split=$('forwardKinds');split.replaceChildren();
-      if(!kind)for(const p of parts){
-        if(!count(p)&&!p.pending&&!p.excluded)continue;
-        const line=document.createElement('div');
-        cell(line,labels[p.kind]);cell(line,count(p)?ratio(p)+' · '+count(p)+' 筆':p.pending?'待驗 '+p.pending+' 筆':'排除 '+p.excluded+' 筆');
-        split.append(line);
+      if(!kind){
+        const head=document.createElement('div');
+        for(const title of ['情境','同向／已驗','同向率'])cell(head,title);
+        split.append(head);
+        for(const p of parts){
+          const line=document.createElement('div'),done=count(p);
+          cell(line,labels[p.kind]);
+          cell(line,done?p.wins+' / '+done:p.pending?'待驗 '+p.pending:p.excluded?'排除 '+p.excluded:'無樣本');
+          cell(line,ratio(p));
+          line.dataset.sample=done===0?'empty':done<30?'small':'ready';
+          line.title='同向 '+p.wins+' · 反向 '+p.losses+' · 持平 '+p.flat+' · 待驗 '+p.pending+' · 排除 '+p.excluded;
+          split.append(line);
+        }
       }
+      const small=parts.some(p=>count(p)>0&&count(p)<30);
       $('forwardNote').textContent=!n?(v.pending?'追蹤中，等待到期':v.excluded?'尚無完整樣本':'等待訊號成立'):
-        n<30?'樣本少於 30 筆，僅供觀察':'同向率含持平樣本，未計交易成本';
+        small?(kind?'樣本少於 30 筆，僅供觀察':'黃色數字代表不足 30 筆，僅供觀察'):'同向率含持平樣本，未計交易成本';
     }
   }
   function resetStats(){
-    forward.reset();armedUntil=0;reset.textContent='歸零';updateStats(Date.now(),true);
+    forward.reset();comparison.reset();armedUntil=0;reset.textContent='歸零';updateStats(Date.now(),true);
   }
   function instrument(key:string){
     if(scope===key)return;
@@ -110,7 +154,8 @@ const livePanel=(()=>{
       btn.append(title,px,state);btn.onclick=()=>select(s.id);list.append(btn);
     }
     const caption=document.createElement('div');
-    caption.textContent=stamp(focus.ts)+' UTC · '+source+' · 成交價 '+fmtPrice(focus.price);
+    const levelName=focus.kind==='continuation'?'回撤失效位':focus.kind==='reversal'?'極值':'參考位';
+    caption.textContent=stamp(focus.ts)+' UTC · '+source+' · '+levelName+' '+fmtPrice(focus.level)+' · 成交價 '+fmtPrice(focus.price);
     detail.append(caption);
     for(const fact of focus.evidence){
       const line=document.createElement('div');line.textContent=fact;detail.append(line);
@@ -126,7 +171,7 @@ const livePanel=(()=>{
   function clear(reason='等待連續成交與雙邊深度'){
     if(!engine)return;
     const redraw=signals.length>0;
-    if(activity||capture||tradeAt){engine.reset();forward.gap();updateStats(Date.now(),true)}
+    if(activity||capture||tradeAt){engine.reset();forward.gap();comparison.gap();updateStats(Date.now(),true)}
     seen.clear();signals=[];hits=[];chosen='';activity=capture=observed=since=tradeAt=serial=0;
     render(reason);if(redraw)repaint();
   }
@@ -154,6 +199,7 @@ const livePanel=(()=>{
     serial=id;tradeAt=observed=now;
     engine.trade(now,p,q,dir);
     forward.trade(now,p);
+    comparison.trade(now,p);
   }
   function hint(id:string,end:number,kind:MbpKind,p:number,dir:Direction){
     if(!engine||!tradeAt||end<since||observed-end>1500||end>observed+250||seen.has(id))return;
@@ -181,10 +227,11 @@ const livePanel=(()=>{
     hints();
     engine.depth(now,bids,asks,levels);
     forward.advance(now);
+    comparison.advance(now);
     const events=engine.events();
     let opened=false;
     for(const e of events)if(tradeAt&&e.ts===now&&e.phase==='confirmed'){
-      forward.signal(e);opened=true;
+      forward.signal(e);comparison.signal(e);opened=true;
     }
     updateStats(now,opened);
     const next=events.filter(e=>e.ts>=since&&e.ts<=now&&now-e.ts<=60000)
@@ -193,6 +240,9 @@ const livePanel=(()=>{
     signals=next;render();
     if(changed)repaint();
   }
+  // Compute all placements first. Paint leaders underneath the labels so even
+  // several signals at the same tick cannot draw through each other's text.
+  const half=21;
   function paint(c:Ctx,g:PlotView){
     hits=[];
     if(!marks.checked||!engine||r.continuous&&!r.follow)return;
@@ -200,29 +250,91 @@ const livePanel=(()=>{
     const active=visible.find(s=>s.id===chosen);
     if(active)visible.unshift(...visible.splice(visible.indexOf(active),1));
     if(!visible.length||g.edge<120||g.bottom<56)return;
+    const blocked=g.labelBoxes??[];
+    const bars=(g.visible??[]).map(b=>{
+      const v=g.compact&&b.raw||b;
+      return {x:g.x(b.m),y:g.y(v.high),w:g.width,h:g.y(v.low)-g.y(v.high)};
+    });
+    const boxes:{s:LiveSignal;x:number;y:number;left:number;cy:number;w:number;title:string;info:string}[]=[];
     c.save();c.beginPath();c.rect(0,0,g.edge,g.bottom);c.clip();
-    c.font='600 11px system-ui';c.textBaseline='middle';c.textAlign='left';c.lineWidth=1;
+    c.textAlign='left';c.textBaseline='middle';
+    const titleFont='600 13px system-ui',infoFont='500 12px system-ui';
+    const candidates=[];
+    let w=0;
     for(const s of visible){
-      const x=g.x(s.ts/g.span),y=g.y(price(s.level)),pending=s.phase==='forming';
+      const x=g.x(s.ts/g.span),y=g.y(price(s.level));
       if(x<0||x>g.edge||y<0||y>g.bottom)continue;
-      const label=(s.dir===1?'↑ ':'↓ ')+name(s)+(pending?' · 形成中':'');
-      const w=Math.min(g.edge-8,Math.ceil(c.measureText(label).width)+14);
-      const left=Math.max(4,Math.min(g.edge-w-4,x-w-16));
-      const cy=[0,-23,23,-46,46].map(d=>y+d).find(v=>v>=14&&v<=g.bottom-14&&
-        !hits.some(h=>left<h.x+h.w+3&&left+w+3>h.x&&Math.abs(h.y-v)<22));
-      if(cy===undefined)continue;
-      c.strokeStyle=c.fillStyle=ink(s);
-      c.setLineDash(pending?[3,3]:[]);
-      c.beginPath();c.moveTo(s===active?0:left+w,cy);c.lineTo(x,y);c.lineTo(g.edge,y);c.stroke();c.setLineDash([]);
-      c.fillRect(x-2,y-2,4,4);
-      c.fillStyle='#0a1627';c.fillRect(left,cy-10,w,20);c.strokeRect(left,cy-10,w,20);
-      c.fillStyle=ink(s);c.fillText(label,left+7,cy,w-12);
-      hits.push({x:left,y:cy,w,id:s.id});
-      if(hits.length===3)break;
+      const title=(s.dir===1?'↑ ':'↓ ')+name(s);
+      const info=(s.phase==='forming'?'形成中':'已成立')+' · '+fmtPrice(s.level);
+      c.font=titleFont;
+      const titleWidth=c.measureText(title).width;
+      c.font=infoFont;
+      const measured=Math.ceil(Math.max(titleWidth,c.measureText(info).width))+18;
+      if(measured>g.edge-8)continue;
+      w=Math.max(w,measured);
+      candidates.push({s,x,y,title,info});
+    }
+    for(const {s,x,y,title,info} of candidates){
+      let best=Infinity,slot:{left:number;cy:number}|undefined;
+      const min=half+5,max=g.bottom-min;
+      const mid=Math.max(min,Math.min(max,Math.round(y)));
+      const offset=Math.min(96,Math.max(20,(g.width||0)*.55+12));
+      const sides=[x-w-offset,x+offset,x-w/2].map(l=>Math.round(Math.max(4,Math.min(g.edge-w-4,l))));
+      // Neighbouring prices can be a fraction of a pixel apart. Reuse the
+      // established label spacing rather than rounding each level separately.
+      const slots=new Set([0,-48,48,-96,96,-144,144,-192,192].map(d=>mid+d));
+      for(const hit of hits){slots.add(hit.y-48);slots.add(hit.y+48)}
+      for(const left of new Set(sides)){
+        for(const cy of slots){
+          if(cy<min||cy>max)continue;
+          const overlaps=(b:{x:number;y:number;w:number;h:number})=>
+            left<b.x+b.w+4&&left+w+4>b.x&&cy-half<b.y+b.h+3&&cy+half+3>b.y;
+          if(Math.abs(cy-y)<half+7&&x>left-9&&x<left+w+9)continue;
+          if(hits.some(h=>left<h.x+h.w+5&&left+w+5>h.x&&Math.abs(cy-h.y)<2*half+5))continue;
+          if(blocked.some(overlaps))continue;
+          // Prefer empty chart space over the last candle or Footprint cells.
+          const distance=Math.abs(cy-y)+Math.abs(left+w/2-x)*.3+(left<x&&x<left+w?160:0);
+          if(distance>=best)continue;
+          let cost=distance;
+          for(const bar of bars)if(overlaps(bar))cost+=g.compact?38:90;
+          if(cost<best){best=cost;slot={left,cy}}
+        }
+      }
+      if(!slot)continue;
+      boxes.push({s,x,y,...slot,w,title,info});
+      hits.push({x:slot.left,y:slot.cy,w,id:s.id});
+      if(boxes.length===3)break;
+    }
+    // Same candle: assign the available slots in price order. Preserve the
+    // precise time/price anchors and the click target of each signal.
+    if(boxes.length>1&&Math.max(...boxes.map(b=>b.x))-Math.min(...boxes.map(b=>b.x))<12){
+      const slots=hits.slice().sort((a,b)=>a.y-b.y);
+      boxes.slice().sort((a,b)=>a.y-b.y).forEach((b,i)=>{
+        b.left=slots[i].x;b.cy=slots[i].y;slots[i].id=b.s.id;
+      });
+    }
+    for(const {s,x,y,left,cy,w} of boxes){
+      const start=Math.max(left+2,Math.min(left+w-2,x));
+      c.lineWidth=s===active?2:1.4;c.strokeStyle=ink(s);
+      c.setLineDash(s.phase==='forming'?[4,3]:[]);
+      c.beginPath();c.moveTo(start,cy);c.lineTo(x,y);
+      c.lineTo(g.edge,y);c.stroke();
+      if(s===active){c.beginPath();c.moveTo(0,y);c.lineTo(x,y);c.stroke()}
+      c.setLineDash([]);c.beginPath();c.arc(x,y,4,0,Math.PI*2);
+      c.fillStyle=ink(s);c.fill();c.strokeStyle='#08111e';c.stroke();
+    }
+    for(const {s,left,cy,w,title,info} of boxes){
+      const pending=s.phase==='forming',accent=ink(s);
+      c.beginPath();c.roundRect(left+.5,cy-half+.5,w-1,2*half-1,6);
+      c.fillStyle=s===active?(s.dir===1?'#0e3938':'#442436'):'#091624';c.fill();
+      c.strokeStyle=s===active?accent:accent+'a8';c.lineWidth=s===active?2:1;
+      c.setLineDash(pending?[4,3]:[]);c.stroke();c.setLineDash([]);
+      c.fillStyle=accent;c.font=titleFont;c.fillText(title,left+10,cy-8);
+      c.fillStyle=pending?'#ffda91':'#e3edf9';c.font=infoFont;c.fillText(info,left+10,cy+9);
     }
     c.restore();
   }
-  const at=(p:Point)=>hits.find(h=>p.x>=h.x&&p.x<=h.x+h.w&&Math.abs(p.y-h.y)<=10)?.id;
+  const at=(p:Point)=>hits.find(h=>p.x>=h.x&&p.x<=h.x+h.w&&Math.abs(p.y-h.y)<=half)?.id;
   filter.onchange=()=>{chosen='';render();updateStats(Date.now(),true);repaint()};
   marks.onchange=repaint;
   return {open,close,clear,expire,trade,hint,ready,depth,paint,select,at,instrument};

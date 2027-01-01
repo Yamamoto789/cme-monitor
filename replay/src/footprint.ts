@@ -263,6 +263,7 @@ function paintFootprint(){
     dash(cx,0,cx,bottom,'#cbe0fe99');dash(0,cy,edge,cy,'#cbe0feae');
     if(!compact){c.strokeStyle='#daeaff';c.lineWidth=1;c.strokeRect(x(hit.m)+1,cy-step/2,width-2,step)}
   }
+  if(unified||r.rit)g.labelBoxes=[];
   const wallLayout=unified&&recognition.overlay(c,g,last);
   focusDesk.paint(c,g);
   r.ritMarks?.(c,g);

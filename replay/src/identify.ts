@@ -467,6 +467,7 @@ const recognition=(()=>{
       c.restore();
     }
     const layout=wallLayout(g,last);
+    for(const b of layout.labels)g.labelBoxes?.push({x:5,y:b.cy-10,w:layout.width,h:20});
     const placed:{x:number;y:number;w:number}[]=[];
     for(const e of a.events){
       if(e.wall||e.exit)continue;
@@ -483,6 +484,7 @@ const recognition=(()=>{
       if(l<layout.width+9&&layout.labels.some(b=>Math.abs(b.cy-top-8)<19))continue;
       if(placed.some(b=>b.x<l+w+3&&b.x+b.w+3>l&&Math.abs(b.y-top)<19))continue;
       placed.push({x:l,y:top,w});
+      g.labelBoxes?.push({x:l,y:top,w,h:16});
       c.beginPath();c.moveTo(px,py);c.lineTo(px-4,py+7*e.dir);c.lineTo(px+4,py+7*e.dir);c.fill();
       c.fillStyle=e.joint?'#263e64':'#090f1be8';c.fillRect(l,top,w,16);
       if(e.joint){c.strokeStyle=e.reaction?'#f9bb67':'#87bcff';c.strokeRect(l+.5,top+.5,w-1,15)}

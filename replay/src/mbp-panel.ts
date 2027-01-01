@@ -228,6 +228,7 @@ const mbpPanel=(()=>{
       c.strokeStyle=ink;c.stroke();c.fillStyle=fixed?'#09111d':ink;
       c.fillText(names[e.kind][0],cx,cy);
       hits.push({x:cx,y:cy,e});
+      g.labelBoxes?.push({x:cx-9,y:cy-9,w:18,h:18});
       if(hits.length>=60)break;
     }
     c.restore();

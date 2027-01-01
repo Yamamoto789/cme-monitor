@@ -206,6 +206,7 @@ interface Point {x:number;y:number}
 interface Cell {m:number;p:number}
 interface Hover {m?:number;p?:number;x?:number;peerMs?:number}
 interface PlotView {
+  labelBoxes?:{x:number;y:number;w:number;h:number}[];
   compact:boolean;collapsed:boolean;footer:number;timeStride:number;grid:number;span:number;first:number;now:number;
   edge:number;bottom:number;width:number;left:number;right:number;x(m:number):number;y(p:number):number;
   from:number;to:number;bounds:[start:number,end:number];visible:FootprintBar[];step:number;centre:number;
