@@ -1,5 +1,7 @@
 // Offline, synthetic data only: node replay/mbp-nq-test.cjs
 // Small NQ sweeps: one tick across two prices, same aggressor side, same millisecond.
+// Also the confirmed flag that marks the subset backed by the book and tape before the first print.
+// And the balanced flag that sets aside runs that look like several orders in a row.
 // Reads the TypeScript source directly, so it needs no build. Lists every failed case, not just the first.
 'use strict';
 const assert=require('node:assert/strict');
@@ -189,6 +191,253 @@ check('limit total span even when adjacent gaps pass',()=>{
   const hits=timed([[0,null,0],[230,null,1],[460,null,2],[690,null,3]]);
   assert.equal(hits.length,1);assert.equal(hits[0].qty,3);
 });
+
+// ---- confirmed: a subset for filtering, never fewer candidates ----
+// It asks whether the last snapshot before the first print, less the prints since then, fits a sweep.
+// The trade-off is deliberate. Missing, old or contradicted evidence reads false, so real sweeps after a
+// cancellation or between snapshots are left out. These cases check the rule only. They say nothing
+// about precision or recall against real NQ trades, which has not been measured.
+const BOOK={0:3,1:4,2:5};
+// Same step format as play(). A step may also be a snapshot, [ms, {ticks from mid: size on the side being hit}].
+function judge(steps,{dir=1,symbol='NQH7',profile='auto',clock='ms'}={}){
+  const {tick,mid,lot}=MARKET[symbol],core=MbpSignals.create(symbol,tick,undefined,profile),start=T0+WARM;
+  const price=k=>+(mid+dir*k*tick).toFixed(8);
+  let id=1000;
+  const print=([at,k,qty,s=1,missing=0,breakBefore=false,us=0])=>core.trade({ts:start+at,price:price(k),qty:qty*lot,
+    side:s*dir>0?'buy':'sell',id:id+=1+missing,breakBefore,
+    ...(clock==='ms'?{}:{receiveUs:(start+at)*1000+us}),...(clock==='source'?{sourceUs:(start+at)*1000+us+7}:{})});
+  function snapshot([at,rows]){
+    const hit=Object.entries(rows).map(([k,q])=>[price(+k),q]);
+    const other=[[price(Math.min(...Object.keys(rows).map(Number))-1),9]];
+    core.depth({ts:start+at,bids:dir>0?other:hit,asks:dir>0?hit:other});
+  }
+  for(const row of warmup(false))print(row);
+  for(const row of steps)typeof row[1]==='object'?snapshot(row):print(row);
+  // Prints wait for the book, so end with both. Neither may affect the flag.
+  print([steps.at(-1)[0]+200,0,1,-1]);snapshot([steps.at(-1)[0]+201,{0:90}]);
+  return core.events().filter(e=>e.kind==='sweep'&&e.start>=start);
+}
+// The length of the expected list also proves that every candidate is still reported.
+function verdict(name,steps,want,options={}){
+  for(const dir of [1,-1])check(label('confirmed · '+name,dir),()=>{
+    const events=judge(steps,{...options,dir});
+    assert.deepEqual(events.map(e=>e.confirmed),want);
+    for(const e of events)if(e.confirmed)assert(e.firstQty>=e.restingBefore);
+  });
+}
+const seen=[-50,BOOK];
+for(const [name,yes,no] of [
+  ['starting size cleared, or one lot short',[seen,[0,0,3],[0,1,1]],[seen,[0,0,2],[0,1,1]]],
+  ['split prints add up, or stay short',[seen,[0,0,1],[0,0,2],[0,1,1]],[seen,[0,0,1],[0,0,1],[0,1,9]]],
+  ['next price cleared too, or one lot short',[seen,[0,0,3],[0,1,4],[0,2,1]],[seen,[0,0,3],[0,1,3],[0,2,1]]],
+  ['skipped price was empty, or displayed',[[-50,{0:3,2:5}],[0,0,3],[0,2,1]],[seen,[0,0,3],[0,2,1]]],
+  ['starts at the best price, or behind it',[[-50,{1:4,2:5}],[0,1,4],[0,2,1]],[seen,[0,1,4],[0,2,1]]],
+  ['better price traded away first, or only in part',[seen,[-20,0,3],[0,1,4],[0,2,1]],[seen,[-20,0,2],[0,1,4],[0,2,1]]],
+  // Earlier prints cannot complete a run that is short by itself, and used-up size cannot vouch again.
+  ['own volume clears the row, or needs earlier prints',[seen,[-20,0,1],[0,0,3],[0,1,1]],[seen,[-20,0,1],[0,0,2],[0,1,1]]],
+  ['size left at the start, or used up',[seen,[-20,0,2],[0,0,3],[0,1,1]],[seen,[-20,0,3],[0,0,3],[0,1,1]]],
+  ['newer snapshot replaces used-up size, or none',[seen,[-20,0,3],[-10,BOOK],[0,0,3],[0,1,1]],[seen,[-20,0,3],[-10,{1:4}],[0,0,3],[0,1,1]]],
+  ['sellers do not use up asks, buyers do',[seen,[-20,0,3,-1],[0,0,3],[0,1,1]],[seen,[-20,0,3,1],[0,0,3],[0,1,1]]],
+  // Trades known to be missing after the snapshot may have used the size, until the next snapshot.
+  ['missing trades before the snapshot, or after it',[[-20,0,1,1,1],[-10,BOOK],[0,0,3],[0,1,1]],[seen,[-20,-1,1,-1,1],[0,0,3],[0,1,1]]],
+  ['unknown side before the snapshot, or after it',[[-20,0,1,1,0,true],[-10,BOOK],[0,0,3],[0,1,1]],[seen,[0,0,3,1,0,true],[0,1,1]]],
+  // The snapshot must be older than the first print, by 250 ms at most.
+  ['oldest snapshot allowed, or 1 ms older',[[-250,BOOK],[0,0,3],[0,1,1]],[[-251,BOOK],[0,0,3],[0,1,1]]],
+  ['1 ms before the run, or the same millisecond',[[-1,BOOK],[0,0,3],[0,1,1]],[[0,BOOK],[0,0,3],[0,1,1]]],
+  // Later snapshots neither revoke nor supply evidence.
+  ['refilled right after, or first seen after',[seen,[0,0,3],[0,1,1],[1,{0:90}],[100,{0:90}]],[[0,0,3],[0,1,1],[1,BOOK],[100,BOOK]]]
+]){verdict(name+' · yes',yes,[true]);verdict(name+' · no',no,[false])}
+verdict('prices beyond the visible rows do not object',[[-50,{0:3}],[0,0,3],[0,1,1],[0,2,1]],[true]);
+verdict('start price not displayed',[[-50,{1:4,2:5}],[0,0,3],[0,1,1]],[false]);
+verdict('no snapshot at all',[[0,0,3],[0,1,1]],[false]);
+verdict('one snapshot vouches once',[seen,[0,0,3],[0,1,1],[5,0,3],[5,1,1]],[true,false]);
+verdict('a new snapshot vouches again',[seen,[0,0,3],[0,1,1],[4,BOOK],[5,0,3],[5,1,1]],[true,true]);
+// Known cost: the better price was cancelled, not traded, which the tape cannot show.
+verdict('cancelled better price is left out',[seen,[0,1,4],[0,2,1]],[false]);
+for(const clock of ['receive','source']){
+  // A snapshot between two prints of one run is already too late to count.
+  const run=(first,during)=>[[-50,{0:first}],[0,0,3,1,0,false,990],[0,during],[1,1,1,1,0,false,20]];
+  verdict(clock+' clock across a millisecond',run(3,{1:4}),[true],{clock});
+  verdict(clock+' clock ignores a snapshot during the run',run(4,{0:1}),[false],{clock});
+}
+check('confirmed · depth resync drops the evidence',()=>{
+  const core=MbpSignals.create('NQH7',.25),at=T0+WARM;
+  for(const [t,k,qty,s] of warmup(false))core.trade({ts:at+t,price:20000+k*.25,qty,side:s>0?'buy':'sell'});
+  core.depth({ts:at-50,bids:[[19999.75,9]],asks:[[20000,3]]});core.trade({ts:at-40,price:19999.75,qty:1,side:'sell'});
+  core.resetDepth();
+  for(const [t,k,qty] of [[0,0,3],[0,1,1],[5,1,1]])core.trade({ts:at+t,price:20000+k*.25,qty,side:'buy'});
+  assert.deepEqual(core.events().filter(e=>e.start===at).map(e=>e.confirmed),[false]);
+});
+// ---- balanced: sets aside runs that look like several orders, never fewer candidates ----
+// Again these cases check the rule only, not its precision or recall against real NQ trades.
+const at=(ms,us,k,qty=1)=>[ms,k,qty,1,0,false,us];
+// Two-price runs before the snapshot. They show whether the source stamps the fills of one order alike.
+const history=(together,apart=0)=>Array.from({length:together+apart},(_,i)=>[at(-390+i*3,0,0),at(-390+i*3,i<together?0:20,1)]).flat();
+function balance(name,steps,want,options={}){
+  for(const dir of [1,-1])check(label('balanced · '+name,dir),()=>
+    assert.deepEqual(judge(steps,{clock:'source',...options,dir}).map(e=>e.balanced),want));
+}
+const aged=history(5),full={0:9,1:9,2:9};
+// One source instant is kept, however small, and whatever the book shows.
+for(const [name,before] of [['known source',aged],['new source',[]]]){
+  balance('one instant, two lots, no book · '+name,[...before,at(0,0,0),at(0,0,1)],[true]);
+  balance('one instant, two lots, larger book · '+name,[...before,[-50,full],at(0,0,0),at(0,0,1)],[true]);
+}
+// Split instants are set aside at any size, even when each order cleared its price.
+for(const qty of [1,4,500])balance('two instants, '+qty+' lots each',[...aged,at(0,0,0,qty),at(0,20,1,qty)],[false]);
+balance('two instants one microsecond apart',[...aged,at(0,0,0),at(0,1,1)],[false]);
+balance('two instants across a millisecond',[...aged,at(0,985,0),at(1,1,1)],[false]);
+balance('three prices, three instants',[...aged,at(0,0,0),at(0,20,1),at(0,40,2)],[false]);
+for(const dir of [1,-1])check(label('balanced · a cleared book does not excuse two instants',dir),()=>{
+  const [e,...more]=judge([...aged,seen,at(0,0,0,3),at(0,20,1)],{dir,clock:'source'});
+  assert.equal(more.length,0);assert.equal(e.confirmed,true);assert.equal(e.balanced,false);
+});
+// A real sweep stays when a stranger joins it.
+balance('sweep, then another order',[...aged,at(0,0,0),at(0,0,1),at(0,20,2)],[true]);
+balance('another order, then a sweep',[...aged,at(0,0,0),at(0,20,1),at(0,20,2)],[true]);
+balance('another order at the first price',[...aged,at(0,0,0),at(0,20,0),at(0,20,1)],[true]);
+balance('same instant only at one price',[...aged,at(0,0,0),at(0,0,0),at(0,20,1),at(0,20,1)],[false]);
+balance('each run judged by itself',[...aged,at(0,0,0),at(0,20,1),at(5,0,0),at(5,0,1),at(9,0,0),at(9,20,1)],[false,true,false]);
+// Split stamps count only once the source has shown that it stamps fills together. The run itself is one split.
+const apart=[at(0,0,0),at(0,20,1)];
+balance('too little known about the source',[...history(4),...apart],[true]);
+balance('a fifth of the steps together',[...history(5,19),...apart],[false]);
+balance('less than a fifth together',[...history(5,20),...apart],[true]);
+balance('missing trades forget the source',[...aged,[-100,0,1,-1,1],...apart],[true]);
+// Whole-millisecond stamps may be a coarse clock. judge() adds 7 us to the source.
+balance('coarse stamps teach nothing',[...aged.map(([ms,k,qty,s,m,b])=>[ms,k,qty,s,m,b,993]),...apart],[true]);
+balance('whole millisecond, one instant',[...aged,at(0,993,0),at(0,993,1)],[true]);
+
+// Without a known source it takes both signs, slow steps and a visible price that was not traded out.
+for(const [clock,before] of [['receive',[]],['source',[]],['source',history(5,30)]]){
+  const slow=before.length?100:81,rule=(name,steps,want)=>balance(clock+(before.length?' stamped singly':'')+' · '+name,[...before,...steps],want,{clock});
+  rule('slow and size left',[seen,at(0,0,0,2),at(0,slow,1)],[false]);
+  rule('slow, price traded out',[seen,at(0,0,0,3),at(0,slow,1)],[true]);
+  rule('slow, no book',[at(0,0,0),at(0,slow,1)],[true]);
+  rule('slow, start not displayed',[[-50,{1:4,2:5}],at(0,0,0),at(0,slow,1)],[true]);
+  rule('fast, size left',[seen,at(0,0,0),at(0,20,1)],[true]);
+}
+const later=[at(0,0,0,2),at(0,81,1)],by={clock:'receive'};
+balance('80 us is still fast',[seen,at(0,0,0,2),at(0,80,1)],[true],by);
+balance('large lots do not outweigh both signs',[[-50,{0:900}],at(0,0,0,500),at(0,81,1,500)],[false],by);
+balance('one fast step is enough',[seen,at(0,0,0),at(0,100,1),at(0,110,2)],[true],by);
+balance('earlier prints used the size',[seen,at(-20,0,0),...later],[true],by);
+balance('opposite prints do not use it',[seen,[-20,0,1,-1],...later],[false],by);
+balance('displayed price skipped',[seen,at(0,0,0,3),at(0,81,2)],[false],by);
+balance('empty price skipped',[[-50,{0:3,2:5}],at(0,0,0,3),at(0,81,2)],[true],by);
+balance('next price not traded out',[seen,at(0,0,0,3),at(0,81,1,3),at(0,170,2)],[false],by);
+balance('snapshot 250 ms old',[[-250,BOOK],...later],[false],by);
+balance('snapshot 251 ms old is unknown',[[-251,BOOK],...later],[true],by);
+balance('snapshot of the same millisecond is unknown',[[0,BOOK],...later],[true],by);
+balance('unknown side may have used the size',[seen,[-20,-1,1,-1,0,true],...later],[true],by);
+balance('milliseconds alone never set a run aside',[seen,[0,0,1],[0,1,1]],[true],{clock:'ms'});
+// What the source has shown says nothing about prints that lack its stamp.
+check('balanced · a known source does not judge receive times',()=>{
+  const pairs=[0,1,2,3,4].flatMap(i=>[[i*1000,i*1000+7,0],[i*1000+9,i*1000+7,1]]);
+  assert.equal(timed([...pairs,[6000,6007,0],[6020,6027,1]]).at(-1).balanced,false);
+  const hit=timed([...pairs,[6000,null,0],[6020,null,1]]).at(-1);
+  assert.equal(hit.clock,'receive');assert.equal(hit.spanUs,20);assert.equal(hit.balanced,true);
+});
+// In a busy market the window shrinks, and half of it becomes the limit.
+check('balanced · limit follows the window',()=>{
+  const crowd=Array.from({length:120},(_,i)=>[-45+Math.floor(i/3),-1,1,-1]),tally={true:0,false:0};
+  for(let us=1;us<=100;us++)for(const e of judge([[-50,full],...crowd,at(0,0,0),at(0,us,1)],by)){
+    assert(e.windowUs<160);assert.equal(e.balanced,us<=e.windowUs/2,us+' of '+e.windowUs+' us');tally[e.balanced]++;
+  }
+  assert(tally.true>=20&&tally.false>=20,JSON.stringify(tally));
+});
+// Older profiles and other markets carry no such fields, not even undefined ones.
+for(const [symbol,profile,steps] of [
+  ['NQH7','fixed',[seen,[0,0,3],[0,1,1]]],['NQH7','legacy',[seen,...wide(0,0)]],
+  ['ESH7','auto',[seen,[0,0,8],[0,30,16],[0,60,32]]],['BTCUSDT','auto',[seen,[0,0,8],[0,30,16],[0,60,32]]]
+])for(const dir of [1,-1])check(label('no confirmed or balanced field · '+symbol+' '+profile,dir),()=>{
+  const events=judge(steps,{dir,symbol,profile});
+  assert.equal(events.length,1);assert(!('confirmed' in events[0]||'balanced' in events[0]));
+});
+// Random tape and books, checked against the raw rows. The answer key sees only rows before the run and the run itself.
+check('confirmed · matches a direct recount',()=>{
+  let state=20261231;
+  const roll=n=>(state=Math.imul(state^state>>>15,0x2c1b3c6d)+0x9e3779b9|0,(state>>>8)%n);
+  const core=MbpSignals.create('NQH7',.25),rows=[],books=[],events=[],known=new Set();
+  const feed=(ts,k,qty,s)=>{rows.push({ts,k,qty,s});core.trade({ts,price:20000+k*.25,qty,side:s>0?'buy':'sell'})};
+  for(const [at,k,qty,s] of warmup(false))feed(T0+WARM+at,k,qty,s);
+  let mid=0;
+  for(let i=0,ts=T0+WARM;i<4000;i++,ts+=1+roll(40)){
+    if(roll(3)===0){
+      const side=dir=>new Map([0,1,2,3].filter(j=>!j||roll(5)).map(j=>[mid+(dir>0?j:-1-j),1+roll(3)]));
+      const book={ts,1:side(1),'-1':side(-1)},list=map=>[...map].map(([k,q])=>[20000+k*.25,q]);
+      books.push(book);core.depth({ts,bids:list(book[-1]),asks:list(book[1])});
+      ts++;
+    }
+    const s=roll(2)?1:-1;
+    let k=mid+(s>0?0:-1)+s*(roll(6)?0:1);
+    for(let n=1+roll(4);n--;k+=s*[0,1,1,1,2][roll(5)])feed(ts,k,1+roll(4),s);
+    if(roll(4)===0)mid=Math.max(-20,Math.min(20,mid+s));
+    for(const e of core.events())if(!known.has(e)){
+      known.add(e);
+      assert.equal('confirmed' in e,e.kind==='sweep');
+      if(e.kind==='sweep'&&e.start>=T0+WARM)events.push(e);
+    }
+  }
+  const tally={true:0,false:0};
+  let next=0;
+  for(const e of events.sort((a,b)=>a.id.split(':').at(-1)-b.id.split(':').at(-1))){
+    const s=e.side==='buy'?1:-1,from=Math.round((e.from-20000)*4),to=Math.round((e.price-20000)*4);
+    let last;
+    for(;;next++){
+      if(rows[next].ts!==e.start||rows[next].s!==s||rows[next].k!==from)continue;
+      let sum=0;
+      for(last=next;rows[last]?.ts===e.start&&rows[last].s===s&&sum<e.qty;last++)sum+=rows[last].qty;
+      if(sum===e.qty&&rows[last-1].k===to)break;
+    }
+    const total=(list,k)=>list.filter(r=>r.k===k).reduce((sum,r)=>sum+r.qty,0);
+    const own=rows.slice(next,last),book=books.findLast(b=>b.ts<e.start);
+    const visible=book&&e.start-book.ts<=250?book[s]:new Map();
+    const before=rows.slice(0,next).filter(r=>r.s===s&&r.ts>book?.ts);
+    const want=visible.has(from)&&visible.get(from)>total(before,from)&&[...visible].every(([k,q])=>
+      (k-from)*s<0?total(before,k)>=q:(to-k)*s<=0||total(own,k)>=q);
+    assert.equal(e.confirmed,want,'at '+(e.start-T0-WARM)+' ms');
+    tally[want]++;next=last;
+  }
+  // Both answers must be common, or the comparison would prove little.
+  assert(tally.true>=100&&tally.false>=100,JSON.stringify(tally));
+});
+
+check('fine source separates consecutive orders at their shared price',()=>{
+  const rows=[[20,15,0,1],[30,15,1,2],[40,35,1,4],[50,35,2,8]];
+  assert.deepEqual(timed(rows).map(e=>e.qty),[15]);
+  assert.deepEqual(timed(rows,'refined').map(e=>e.qty),[3,12]);
+  assert.deepEqual(timed([[10,11,0],[20,12,1]],'refined'),[]);
+  assert.equal(timed([[10,null,0],[20,null,1]],'refined').length,1);
+});
+function refill(dir,mode){
+  const core=MbpSignals.create('NQH7',.25,undefined,'refined'),start=T0+WARM;
+  for(const [at,k,qty,s] of warmup(false))core.trade({ts:start+at,price:20000+k*.25,qty,side:s>0?'buy':'sell'});
+  const depth=(at,q)=>{
+    const hit=[[20000,q],[20000+dir*.25,1]],other=[[20000-dir*.25,4]];
+    core.depth({ts:start+at,bids:dir>0?other:hit,asks:dir>0?hit:other});
+  };
+  depth(-30,3);
+  for(let i=0;i<3;i++){
+    const at=i*200;
+    if(mode!=='cancel')core.trade({ts:start+at,price:20000,qty:3,side:dir>0?'buy':'sell',breakBefore:mode==='unknown'});
+    depth(at+50,mode==='flat'?3:1);
+    depth(at+(mode==='duplicate'?50:130),3);
+    if(mode==='gap')core.resetDepth(true);
+  }
+  depth(1200,3);
+  return core.events().filter(e=>e.kind==='iceberg');
+}
+for(const dir of [1,-1]){
+  check('repeated fill-supported drops and refills '+dir,()=>{
+    const hits=refill(dir,'normal');
+    assert.equal(hits.length,1);assert.equal(hits[0].qty,9);assert.equal(hits[0].refills,3);
+    assert.equal(hits[0].refilled,6);assert.equal(hits[0].resting,dir===1?'ask':'bid');
+  });
+  for(const mode of ['flat','duplicate','gap','cancel','unknown'])
+    check('no refill from '+mode+' '+dir,()=>assert.deepEqual(refill(dir,mode),[]));
+}
+
 if(failures.length){
   console.error(failures.join('\n'));
   console.error('NQ small sweeps: '+failures.length+' of '+cases+' cases failed');

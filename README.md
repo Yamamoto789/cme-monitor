@@ -14,7 +14,7 @@ CME Monitor 是唯讀的訂單流分析工具。縮小主圖看 K 線，放大�
 | --- | --- |
 | [網頁 Demo](https://yamamoto789.github.io/cme-monitor/) | Binance USDⓈ-M 永續合約的公開成交與按價位彙總的深度（MBP）。無法直接得知單筆委託 ID 或排隊順位。 |
 | [ES／NQ 回放](https://yamamoto789.github.io/cme-monitor/pulse/) | 合成的逐筆委託（MBO）範例，可逐步查看委託簿變化。網頁不提供 CME 即時行情。 |
-| ATAS X 橋接 | 讀取本機圖表的 MBO、成交與 ATAS 原生分類。NQ 毫秒版已做即時測試。微秒版已備妥，尚待實測。 |
+| ATAS X 橋接 | 讀取同一張圖的按價深度、逐筆委託、成交及 ATAS 原生分類。NQ 已實測來源微秒與同圖深度核對。 |
 | Rithmic R \| Protocol API 直連 | 可獨立於 ATAS X 執行。Rust 版已做離線與本機回環測試。先前連上 Test 的是 Python 版。Paper Trading 正式直連尚待核准及驗證。 |
 
 冰山、掃單和停損連鎖是依可觀察資料辨識的候選事件。MBP 以成交和價位變化推估，MBO 可加入委託 ID 與順位。與 ATAS 分類的配對率衡量兩者的一致程度，無法證明交易者意圖。
@@ -66,13 +66,19 @@ rust-gateway/cargo.sh test --locked
 
 初始化腳本會在本機虛擬環境下載 Python 相依套件與測試用的 async-rithmic wheel。準備程式會核對官方 ZIP 摘要並在本機產生描述檔。不同版本的 SDK 需先核對相容性。請勿提交 SDK、產生的協定檔、連線憑證或錄製檔。
 
+**本機編譯負載**　本倉庫 Cargo 預設最多兩個並行工作。macOS 上由四個 crate 的 `cargo.sh` 啟動 build、check、clippy、test、bench 或 doc 時，若偵測到 ATAS 橋接的 Unix socket，預設改為單工作並以 `nice -n 10` 執行。明確指定的 `-j`、`CARGO_BUILD_JOBS` 優先。其他專案、已在執行的程序和行情執行檔不受影響。
+
 ### ATAS X 橋接
 
 1. 依[橋接文件](atas-mbo-bridge/README.md)使用 .NET 10 和已安裝的 ATAS X 程式庫建置指標。
 2. 在已有 MBO 權限的圖表加入「CME Monitor - MBO 2」。若已有相容指標，可繼續使用。重載指標可能清除圖表上的即時累積值。
 3. 雙擊「開啟 ATAS X 行情.command」。預設合約為 NQH7，換月需手動指定與圖表一致的月份，例如 `./開啟\ ATAS\ X\ 行情.command M7 NQ`。
 
-橋接沿用 ATAS X 工作階段，不需再次登入 Rithmic，不錄製，也不回補斷線行情。
+橋接沿用 ATAS X 工作階段，不需再次登入 Rithmic，預設不錄製，也不回補斷線行情。已有 NQ 深度 MCP 的使用者可選擇[共用深度快照](atas-mbo-bridge/README.md#共用-nq-深度與按需開啟熱圖)，沿用其本機一秒取樣。長時間三路比對預設由 Node 執行，無需開啟 Chrome，詳見[連續觀察](atas-mbo-bridge/README.md#連續觀察一個時段)。
+
+新版閘道相容 CME2 與 CME3。先更新閘道，再更新指標。CME3 顯示「MBP 深度＋MBO 逐筆」，取同圖買賣各最多 200 檔。逐筆方向或合計口數與按價深度不符時，保留按價掛量並隱藏該價位的筆數與順位。「逐單量吻合」是當下可核對的價位數，與事件識別精確率分開計算。詳見[委託簿核對規則](atas-mbo-bridge/README.md#如何核對委託簿)。
+
+**檢查 NQ 的三路辨識**　從右側「即時比對」選 MBP 對 ATAS 或本機 MBO。分筆掃單、價量完全吻合及補量冰山都有同時段對照。上方行情列分別顯示逐單來源、深度回呼與快照的資料年齡。任一路過期時暫停計分，短暫延遲可在確認連續後保留暖機基準。沒有參照時顯示「—」。詳見[比對與恢復規則](atas-mbo-bridge/README.md#即時比對)。
 
 ### Rithmic API 直連
 

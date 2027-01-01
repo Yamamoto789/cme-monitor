@@ -237,6 +237,20 @@ function panel(blank){
   const batch=from=>Array.from({length:64},(_,i)=>event(from+63-i));
   for(let i=0;i<10;i++)p.push(rows,{...at,...feed(batch(100+i*64))});
   assert.equal(p.read('mboShown().length'),500);assert.equal(list(p).length,64);assert.equal(node.kids[0].dataset.id,'739');
+  const tagged=batch(676);
+  tagged[0]={...tagged[0],stopTagged:true};
+  p.push(rows,{...at,...feed(tagged)});
+  assert.match(list(p)[0],/^停損掃單.*停損標註/);
+  node.onclick({target:node.kids[0]});
+  assert.match(detail.html,/只計一次掃單/);
+  const promoted=[stop(740,{native:true,crossed:true}),...tagged.slice(1)];
+  p.push(rows,{...at,...feed(promoted,{withdrawn:[739]})});
+  assert.equal(p.read('rit.mbo.events.some(e=>e.id===739)'),false);
+  assert.equal(p.read('mboShown().length'),500);
+  assert.equal(detail.hidden,true);
+  assert.match(list(p)[0],/^停損含掃單/);
+  node.onclick({target:node.kids[0]});
+  assert.match(detail.html,/成交量只計一次/);
   // A missed print, a new epoch, a dropped stream and a stop each start clean.
   node.onclick({target:node.kids[0]});
   const late=p.now()-5000;p.push(rows,{ticks:[[9,late,100000,2,'B']],cursor:9,...feed([event(900,{ms:late-10,end:late}),event(899)])});
@@ -253,7 +267,8 @@ function panel(blank){
   const guard=(mbo)=>{const g=page(blank,'NQ');g.push(rows,{mbo});return true};
   assert(guard(ok.mbo)&&guard(null));
   for(const bad of [[],{...ok.mbo,active:101},{...ok.mbo,annotated:-1},{...ok.mbo,events:null},{...ok.mbo,events:[null]},{...ok.mbo,events:batch(1).concat(event(99))},
-    ...[{id:-1},{kind:'<b>'},{side:'N'},{end:1},{hi:1},{qty:0},{fills:1.5},{hidden:'9'},{priority:1},{native:'yes'}].map(x=>({...ok.mbo,events:[event(1,x)]})),
+    ...[{id:-1},{kind:'<b>'},{side:'N'},{end:1},{hi:1},{qty:0},{fills:1.5},{hidden:'9'},{priority:1},{native:'yes'},
+      {stopTagged:'yes'},{crossed:true},{clockShift:1},{native:true,clockShift:1501}].map(x=>({...ok.mbo,events:[event(1,x)]})),
     {...ok.mbo,events:[event(1),ice(1)]}])assert.throws(()=>guard(bad),/rejected/,JSON.stringify(bad).slice(0,90));
 }
 function chart(blank){
@@ -336,6 +351,211 @@ function chart(blank){
   const push=qty=>{p.calls.length=0;p.push(rows,{cursor:1,...feed([ice(9,{qty})])});return p.calls.includes('draw')};
   assert.deepEqual([push(50),push(50),push(51)],[true,false,true]);
 }
+function partialWarmup(blank){
+  for(const duration of [59000,61000]){
+    const p=page(blank,'NQ'),rows=book(4);
+    let cursor=0;
+    function frame(dt,epoch){
+      p.wait(dt);
+      const at=p.now(),audit={at,rawSeq:0,nativeSeq:0,raw:[],native:[]};
+      p.push(rows,{chartMs:at,epoch,ticks:[[++cursor,at-5,100000,1,'B']],cursor,
+        ...feed([],{audit,prints:cursor,active:cursor})});
+    }
+    frame(0,1);
+    for(let t=0;t<duration;t+=400)frame(400,1);
+    assert(p.read('ritAudit.readyAt'));
+    for(let i=0;i<6;i++)frame(400,2);
+    const credit=duration>60000;
+    assert.equal(p.read('ritAudit.restored'),credit);
+    assert.equal(p.read('ritAuditHealth.partialRestores'),Number(credit));
+    assert.equal(p.read('ritAudit.scoreFrom'),p.now()+(credit?60000:120000));
+    assert.equal(p.read('ritAudit.trades'),0);
+    if(credit){
+      p.wait(600);assert(dead(p));frame(100,2);
+      assert.equal(p.read('ritAudit.scoreFrom'),p.now()+60000,'a pause earns no warm-up credit');
+      for(let i=0;i<6;i++)frame(400,3);
+      assert.equal(p.read('ritAudit.restored'),false,'no chain of unfinished seeds');
+    }
+  }
+}
+function auditRecovery(blank){
+  const p=page(blank,'NQ'),rows=book(40),start=p.now();
+  let cursor=0;
+  function send(delta,patch={},print=false){
+    p.wait(delta);
+    const at=p.now(),ticks=print?[[++cursor,at-5,100000,1,'B']]:[];
+    const audit={at,raw:[],native:[],rawSeq:0,nativeSeq:0};
+    p.push(rows,{cursor,ticks,...feed([],{audit,prints:cursor,active:cursor}),...patch});
+  }
+  send(0);
+  for(let i=0;i<130;i++)send(1000,{},true);
+  const ready=p.read('ritAudit.readyAt');
+  assert(ready);
+  const chart=()=>({chartMs:p.now()});
+  const idle=page(blank,'NQ');
+  idle.push(rows,{seen:0,...feed([],{audit:{at:idle.now(),raw:[],native:[],rawSeq:0,nativeSeq:0}})});
+  assert.equal(idle.read('ritAuditHealth.sourceAgeMs'),null);
+  assert.equal(idle.read('ritAuditHealth.lastDelay'),'snapshot');
+  send(0,chart());
+  const frames=p.read('ritAudit.frames');
+  send(180,{chartMs:p.now()});
+  assert.equal(p.read('ritAudit.frames'),frames,'one chart image is only one observation');
+  p.wait(320);
+  assert(dead(p));assert.equal(p.read('ritAudit'),undefined);
+  assert.equal(p.read('ritHeld.readyAt'),ready);
+  send(120,chart(),true);
+  assert(!dead(p));assert.equal(p.read('ritAudit.first'),start);
+  assert.equal(p.read('ritAudit.scoreFrom'),p.now()+1000);
+  send(150,{chartMs:p.now()-380});
+  assert(dead(p));assert.equal(p.read('ritHeld.first'),start);
+  send(100,chart());assert.equal(p.read('ritAudit.readyAt'),ready);
+  assert.equal(p.read('ritAuditHealth.chartWatch'),1);
+  assert.equal(p.read('ritAuditHealth.chartPush'),1);
+  const pending={status:'買賣簿同步中',rows:[],image:false,bbo:{}};
+  send(100,pending);
+  assert(dead(p));assert.equal(p.read('ritAudit'),undefined);
+  send(300);
+  assert.equal(p.read('ritAudit.first'),start,'brief unchanged settling must not discard the warm baseline');
+  assert.equal(p.read('ritAudit.readyAt'),ready);
+  assert(live(p));
+  assert.equal(p.read('ritAudit.scoreFrom'),p.now()+1000);
+  assert.equal(p.read('ritAuditHealth.resumed'),3);
+  for(let i=0;i<10;i++)send(1000,{},true);
+  // Simulate a new book on the same contract. A single good frame or
+  // repeated heartbeats are not enough to start yet another warm-up.
+  const image={epoch:2};
+  send(300,image);
+  const seen=p.now()/1000;
+  for(let i=0;i<2;i++)send(1000,{...image,seen});
+  assert.equal(p.read('ritAudit'),undefined);
+  send(100,image);
+  assert.equal(p.read('ritAudit.restored'),true);
+  assert.equal(p.read('ritAudit.scoreFrom'),p.now()+60000);
+  assert.equal(p.read('ritAudit.trades+ritAudit.native.size+ritAudit.local.size+ritAudit.mbp.length'),0);
+  assert.equal(p.read('ritAudit.readyAt'),0);
+  for(let i=0;i<3;i++)send(1000,image,true);
+  assert(p.read('ritAudit.readyAt')>ready);
+  // A second break in the recovery minute cannot renew the cache.
+  send(100,{...image,...pending},true);
+  assert.equal(p.read('ritAudit'),undefined);
+  assert.equal(p.read('ritHeld'),undefined);
+  for(let i=0;i<3;i++)send(1000,image);
+  assert.equal(p.read('ritAudit.restored'),false);
+  for(let i=0;i<130;i++)send(1000,image,true);
+  send(100,{...image,...pending});p.wait(16000);
+  for(let i=0;i<3;i++)send(1000,image);
+  assert.equal(p.read('ritAudit.restored'),false);
+  assert.equal(p.read('ritAudit.scoreFrom'),p.now()+120000);
+  for(let i=0;i<130;i++)send(1000,image,true);
+  for(let i=0;i<3;i++)send(1000,{symbol:'NQM7',epoch:3});
+  assert.equal(p.read('ritAudit.restored'),false);
+  assert.equal(p.read('ritAuditHealth.restored'),1);
+  assert.equal(p.read('ritAuditHealth.resumed'),3);
+  const priorTimeout=p.read('ritAuditHealth.holdTimeout');
+  send(0,{symbol:'NQM7',epoch:3,...chart()});
+  p.wait(501);assert(p.read('ritHeld'));
+  p.wait(1000);assert.equal(p.read('ritHeld'),undefined);
+  assert.equal(p.read('ritAuditHealth.holdTimeout'),priorTimeout+1);
+}
+// The chart depth is late while orders and trades are not.
+function lateDepth(blank){
+  const settling={status:'買賣簿同步中',image:false,bbo:{}};
+  function open(seconds=130){
+    const p=page(blank,'NQ'),rows=book(40);
+    let cursor=0,chart=0;
+    const raw=[];
+    const send=(dt,{fresh=true,prints=1,patch={},shape=rows}={})=>{
+      p.wait(dt);
+      const at=p.now();
+      if(fresh)chart=at;
+      const ticks=Array.from({length:prints},(_,i)=>[++cursor,at-5,100000+i,1,'B']);
+      p.push(shape,{cursor,ticks,clocks:prints?ticks.map((_,i)=>[0,(at-5)*1000+i*10]):undefined,chartMs:chart,
+        ...feed([],{audit:{at,raw,native:[],rawSeq:raw.length,nativeSeq:0},prints:cursor,active:cursor}),...patch});
+      return at;
+    };
+    send(0,{prints:0});
+    for(let i=0;i<seconds*2.5;i++)send(400);
+    assert(p.read('ritAudit'));
+    return {p,send,raw,lose:n=>cursor+=n};
+  }
+  const first=p=>p.read('ritAudit?.first');
+  // Both forms of a late image, each with prints: an old capture, and the book the gateway hides.
+  for(const late of [{},{shape:[],patch:settling}]){
+    const {p,send,raw}=open(),start=first(p),ready=p.read('ritAudit.readyAt'),trades=p.read('ritAudit.trades');
+    const scored=p.read('ritAudit.scoreFrom');
+    p.context.seen=[];
+    p.read('const push0=ritAudit.decoder.trade;ritAudit.decoder.trade=x=>{seen.push([!!x.breakBefore,x.ts]);push0(x)}');
+    send(200);
+    for(const dt of [520,240,240,240]){
+      send(dt,{fresh:false,prints:2,...late});
+      assert(dead(p));assert.equal(p.read('ritAudit'),undefined);assert.equal(p.read('ritHeld.first'),start);
+    }
+    raw.unshift(event(1,{ms:p.now(),end:p.now(),native:false}));
+    const back=send(240,{prints:1});
+    assert(!dead(p));
+    assert.equal(first(p),start,'the numbered tape never stopped');
+    assert.equal(p.read('ritAudit.readyAt'),ready);
+    assert.equal(p.read('ritAudit.trades'),trades+1+8+1,'every print once');
+    assert(back+1000>scored);assert.equal(p.read('ritAudit.scoreFrom'),back+1000,'nothing from the pause is scored');
+    assert(p.read('[...ritAudit.local.values()].every(e=>e.end<ritAudit.scoreFrom)'));
+    assert.deepEqual(p.context.seen.filter(v=>v[0]).length,1);
+    assert.equal(p.read('ritAuditHealth.carried'),1);
+    assert.equal(p.read('ritAuditHealth.stale+ritAuditHealth.depth+ritAuditHealth.sequence+ritAuditHealth.clock'),0);
+    assert.equal(p.read('ritKept.ticks.length'),0);
+  }
+  // The time without depth never counts as warm-up.
+  {
+    const {p,send}=open(30),due=p.read('ritAudit.scoreFrom'),last=p.now();
+    send(600,{fresh:false});send(600,{fresh:false});
+    const back=send(200);
+    assert.equal(p.read('ritAudit.scoreFrom'),due+back-last);
+  }
+  // A print missing from the pause, more than 1.5 s, or a lagging source ends the segment.
+  {
+    const {p,send,lose}=open(),start=first(p);
+    send(600,{fresh:false});lose(1);send(200,{fresh:false,prints:0});
+    assert.equal(p.read('ritHeld.first'),start);
+    send(200,{prints:0});
+    assert.equal(p.read('ritAudit'),undefined);assert.equal(p.read('ritAuditHealth.lastReset'),'sequence');
+  }
+  {
+    const {p,send}=open();
+    for(let i=0;i<9;i++)send(240,{fresh:false});
+    assert.equal(p.read('ritHeld'),undefined);assert.equal(p.read('ritAudit'),undefined);
+    assert.equal(p.read('ritKept.ticks.length'),0);assert.equal(p.read('ritAuditHealth.holdTimeout'),1);
+    assert(p.read('ritBaseline'),'the baseline keeps its separate 15 s limit');
+  }
+  {
+    const {p,send}=open(),now=p.now();
+    send(200,{patch:{status:'時效待核',seen:(now-3200)/1000}});
+    assert.equal(p.read('ritHeld'),undefined);assert.equal(p.read('ritAudit'),undefined);
+    assert.equal(p.read('ritAuditHealth.stale'),1);
+  }
+  console.log('PASS late chart depth: hidden at once, resumed only with every print, never scored or counted as warm-up');
+}
+// The gateway repeats its last frame once a second while the bridge is silent.
+function stalledFrames(blank){
+  for(const [ahead,kept] of [[0,true],[400,false]]){
+    const p=page(blank,'NQ'),rows=book(40);
+    let cursor=0,last;
+    const send=dt=>{
+      p.wait(dt);const at=p.now();
+      last={cursor,chartMs:at,seen:at/1000,...feed([],{audit:{at,raw:[],native:[],rawSeq:0,nativeSeq:0},prints:cursor+1,active:cursor+1})};
+      p.push(rows,{...last,cursor:++cursor,ticks:[[cursor,at-5,100000,1,'B']]});
+      last.cursor=cursor;
+    };
+    for(let i=0;i<330;i++)send(400);
+    for(let i=0;i<2;i++){for(let t=0;t<1000;t+=250)p.wait(250);p.push(rows,last)}
+    assert(dead(p));assert.equal(p.read('ritAudit'),undefined);assert.equal(p.read('ritHeld'),undefined);
+    if(ahead)p.push(rows,{...last,mbo:{...last.mbo,audit:{...last.mbo.audit,at:p.now()+ahead}}});
+    assert.equal(!!p.read('ritBaseline'),kept);
+    for(let i=0;i<6;i++)send(400);
+    assert.equal(p.read('ritAudit.restored'),kept,ahead+' ms');
+    assert.equal(p.read('ritAudit.scoreFrom'),p.now()+(kept?60000:120000));
+    assert.equal(p.read('ritAudit.trades+ritAudit.mbp.length'),0);
+  }
+  console.log('PASS a repeated late frame keeps the 15 s baseline, a clock ahead does not');
+}
 function audit(blank){
   const p=page(blank,'NQ'),rows=book(40),base=p.now(),a={raw:[],native:[],at:base,rawSeq:0,nativeSeq:0};
   let cursor=0,annotated=0;
@@ -379,6 +599,11 @@ function audit(blank){
   a.native[0].qty=12;send(1000);
   assert.match(table(),/價量<\/td><td>1<\/td><td>1<\/td><td>1/);
   assert.equal(p.read('ritAudit.native.size'),1);
+  a.native[0].ms=a.native[0].end=ms-500;a.sweepLinks=[[1,1]];send(1000);
+  assert.match(table(),/同單核對.*價量及成交筆數一致 1 筆.*250 ms 的有 1 筆/);
+  assert.equal(p.read("isRitFeed({...rit.feed,mbo:{...rit.feed.mbo,audit:{...rit.feed.mbo.audit,sweepLinks:[[1,1],[1,1]]}}},'NQ')"),false);
+  a.sweepLinks=[];a.native[0].ms=a.native[0].end=ms+100;send(1000);
+  assert.match(table(),/價量及成交筆數一致 0 筆/);
   // Compare both decoders from identical ticks. An unknown side separates runs.
   const stamp=p.now()+995;
   a.nativeSeq=2;
@@ -402,14 +627,27 @@ function audit(blank){
   assert(table().includes('來源 μs 2 · 接收 μs 2'));
   assert(table().includes('固定 1ms</td><td>4'));
   assert(table().includes('自適應</td><td>3'));
+  assert(table().includes('降噪</td><td>'+p.read('ritAudit.mbp.filter(e=>e.balanced).length')+'</td>'));
+  assert(table().includes('掛量篩選</td><td>'+p.read('ritAudit.mbp.filter(e=>e.confirmed).length')+'</td>'));
+  select('native');
+  assert(table().indexOf('分筆掃單')>=0&&table().indexOf('分筆掃單')<table().indexOf('降噪掃單'));
+  assert(table().includes('精選掃單'));
+  a.rawSeq=2;a.raw=[event(2,{ms:p.now(),end:p.now(),native:false})];
+  a.sweepLabels=[[2,1]];send(1000);
+  a.sweepLabels=[[2,0]];
+  for(let i=0;i<7;i++)send(1000);
+  select('local');
+  assert.match(table(),/未配對掃單 1 筆.*其他 1/);
+  assert.equal(p.read("isRitFeed({...rit.feed,mbo:{...rit.feed.mbo,audit:{...rit.feed.mbo.audit,sweepLabels:[[2,8]]}}},'NQ')"),false);
+  delete a.sweepLabels;
   assert.equal(p.read("isRitFeed({...rit.feed,clocks:[[0,123]]},'NQ')"),false);
-  a.rawSeq=3;a.raw=[ice(3,{ms:a.at,end:a.at,native:false})];send(1000);
+  a.rawSeq=4;a.raw=[ice(4,{ms:a.at,end:a.at,native:false})];send(1000);
   assert.match(status(),/序號/);assert.equal(p.read('ritAudit'),undefined);
   send(1000);assert.match(status(),/暖機/);
   for(let i=0;i<120;i++)send(1000,[[100000,1,'B']]);
-  a.rawSeq=4;a.raw=[ice(4,{ms:p.now()+990,end:p.now()+990,native:false,side:'A'})];
+  a.rawSeq=5;a.raw=[ice(5,{ms:p.now()+990,end:p.now()+990,native:false,side:'A'})];
   send(1000,[[100000,1,'B']]);
-  assert.equal(p.read('ritAudit.local.get(4).side'),'B');
+  assert.equal(p.read('ritAudit.local.get(5).side'),'B');
   p.$('ritAuditClear').onclick();assert.equal(p.read('ritAudit'),undefined);
   send(500);p.wait(3100);assert.equal(p.read('ritAudit'),undefined);
   const h={start:1000,end:1000,kind:'sweep',side:'B',lo:1,hi:2,qty:5},match=p.read('auditMatches');
@@ -420,7 +658,19 @@ function audit(blank){
   console.log('PASS locally isolated MBP, independent references, delayed updates, matching, gaps and reset');
 }
 import('ts-blank-space').then(({default:blank})=>{
-  retention(blank);ladder(blank);expiry(blank);others(blank);panel(blank);chart(blank);audit(blank);
+  const p=page(blank,'NQ'),rows=book(4);
+  rows[0][3]=rows[0][4]=null;
+  p.push(rows,{chartMs:p.now()});
+  assert(rt(p).every(t=>t.includes('RT · MBP 深度＋MBO 逐筆')));
+  assert.match(p.$('ritCount').textContent,/逐單量吻合 3 價/);
+  p.wait(500);assert(dead(p));
+  p.push(rows,{chartMs:p.now()});assert(!dead(p));
+  p.push(rows,{chartMs:p.now(),orderMs:p.now()+251,depthMs:p.now()});
+  assert(dead(p),'a fresh DOM must not mask an order clock from the future');
+  p.push(rows,{chartMs:p.now(),orderMs:p.now(),depthMs:p.now()});assert(!dead(p));
+  assert.match(p.$('ritInfo').textContent,/逐單 0 ms.*深度回呼 0 ms.*快照 0 ms/);
+  assert.equal(p.read("isRitFeed({...rit.feed,depthMs:rit.feed.chartMs+1},'NQ')"),false);
+  retention(blank);ladder(blank);expiry(blank);others(blank);panel(blank);chart(blank);audit(blank);auditRecovery(blank);partialWarmup(blank);lateDepth(blank);stalledFrames(blank);
   console.log('PASS: ATAS X ladder keeps rows, order, scroll and selection; RT expires without a push; MBO panel and marks; Rithmic unchanged');
 }).catch(e=>{console.error(e);process.exitCode=1});
 

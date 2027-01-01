@@ -156,6 +156,8 @@ pub struct Book {
     symbol: String,
     limit: usize,
     depth: Depth,
+    // Optional independent chart DOM. Never mix it into the order-id ledger.
+    chart_depth: Option<Depth>,
     stage: Option<Depth>,
     levels: HashMap<Price, Level>,
     tags: HashMap<String, Price>,
@@ -514,7 +516,9 @@ impl Book {
     }
 
     pub fn rows(&self) -> Vec<Row> {
-        self.depth
+        self.chart_depth
+            .as_ref()
+            .unwrap_or(&self.depth)
             .iter()
             .rev()
             .map(|(&p, &(side, qty))| {

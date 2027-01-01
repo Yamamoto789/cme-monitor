@@ -10,6 +10,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../atas-mbo-bridge/AtasBridge.cs" />
+    <Compile Include="../atas-mbo-bridge/NqDepth.cs" />
     <Reference Include="ATAS.Indicators" HintPath="$(AtasBundle)/ATAS.Indicators.dll" Private="false" />
     <Reference Include="ATAS.DataFeedsCore" HintPath="$(AtasBundle)/ATAS.DataFeedsCore.dll" Private="false" />
   </ItemGroup>

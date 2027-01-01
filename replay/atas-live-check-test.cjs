@@ -54,7 +54,13 @@ function scoring(){
   assert.deepEqual(comparison.segments.map(s=>s.isolated),[[1,1,1],[0,0,0]]);
   a.fixed={};a.fixedSweeps=[event(from-1),event(to)];
   Object.assign(a.mbp[1],{grade:'strong',clock:'receive',windowUs:88});
+  a.refined={};a.refinedEvents=[event(to),event(from),{...event(from),kind:'iceberg'}];
   const timed=check().timing;
+  assert.deepEqual(timed.refined,[2,1,1,2]);
+  assert.deepEqual(timed.size,[2,1,1,2]);
+  assert.deepEqual(timed.focus,[0,0,0,0]);
+  assert.equal(check().sweepLabels.unknownGateway,1);
+  assert.deepEqual(check().stats.replenishIceberg.counts,[1,0,0]);
   assert.deepEqual(timed.fixed,[1,0,0,1]);
   assert.deepEqual(timed.strong,[1,1,0,0]);
   assert.deepEqual(timed.mediumPlus,timed.adaptive);
@@ -82,7 +88,15 @@ function freshness(){
     s.clock.now=at+age;assert.equal('symbol' in s.read(10),ok,age+' ms');
   }
   assert.deepEqual(Object.keys(s.read(10)),['status','mode']);
-  s.clock.now=at;s.context.ritAudit=undefined;assert.deepEqual(Object.keys(s.read(10)),['status','mode']);
+  s.clock.now=at;
+  const d=s.context.rit.feed;
+  for(const delta of [-3000,251]){
+    d.seen=(at+delta)/1000;assert.equal(s.read(10).stats,undefined);
+  }
+  d.seen=at/1000;d.orderMs=at+251;d.depthMs=at;
+  assert.equal(s.read(10).stats,undefined);
+  d.orderMs=at;assert(s.read(10).stats);
+  s.context.ritAudit=undefined;assert.deepEqual(Object.keys(s.read(10)),['status','mode']);
   s.context.rit.feed=undefined;assert.deepEqual(Object.keys(s.read(10)),['status','mode']);
 }
 function warmup(){
@@ -152,10 +166,12 @@ function threeWay(){
   }
 
   // Grades partition the adaptive list. The microsecond range ignores millisecond buckets.
-  const grade=(ms,grade,clock,windowUs)=>({...event(ms),grade,clock,windowUs});
+  const grade=(ms,grade,clock,windowUs)=>({...event(ms),grade,clock,windowUs,confirmed:grade==='strong',balanced:grade!=='medium'});
   const {timing}=stage({mbp:[grade(t,'strong','source',60),grade(t+1000,'medium','receive',140),grade(t+2000,'weak','ms',1000)],native:[event(t),event(t+2000)]}).out;
   assert.deepEqual([timing.adaptive,timing.mediumPlus,timing.strong,timing.medium,timing.weak],[[3,2,2,0],[2,1,1,0],[1,1,1,0],[1,0,0,0],[1,1,1,0]]);
   assert.deepEqual([timing.source,timing.receive,timing.ms,timing.windowUs],[1,1,1,[60,140]]);
+  assert.deepEqual(timing.filtered,[1,1,1,0]);
+  assert.deepEqual(timing.balanced,[2,2,2,0]);
   // Without the NQ decoders their fields are absent instead of zero.
   const es=stage({symbol:'ESH7',mbp:[event(t)],native:[event(t)]}).out;
   for(const key of ['timing','legacy','segments','multims'])assert(!(key in es),key);
@@ -227,7 +243,7 @@ function session(cadence=1){
   };
   return {...page,plan,note,
     // Returns the reason when a break discards the segment, as the page does.
-    step(ms=1000,add){
+    step(ms=1000,add,splitUs){
       clock.now+=ms;frame++;
       const end=clock.now-5,ticks=[],print=(price,qty)=>ticks.push([++cursor,end,price,qty,'B']);
       if(add==='sweep'){print(100000,1);print(100001,2);note('mbp',end,end,3)}
@@ -235,7 +251,8 @@ function session(cadence=1){
       else if(frame%cadence===0)print(100000,1);
       mbo.active+=ticks.length;mbo.prints+=ticks.length;
       mbo.audit={at:clock.now,raw:lists.local,rawSeq:seq.local,native:lists.native,nativeSeq:seq.native};
-      const feed=context.rit.feed={symbol:'NQH7',epoch:1,seen:clock.now/1000,rows,ticks,cursor,gaps:0,mbo:{...mbo}};
+      const clocks=splitUs==null?undefined:ticks.map((_,i)=>[end*1000+7+i*splitUs,end*1000+100+i*5]);
+      const feed=context.rit.feed={symbol:'NQH7',epoch:1,seen:clock.now/1000,rows,ticks,cursor,gaps:0,clocks,mbo:{...mbo}};
       for(const [id,ms,price,qty,side] of ticks)context.r.trades.push({seq:id,ms,price,qty,side});
       context.ritAudit??=new page.AtasAudit(feed.symbol);
       const issue=context.ritAudit.ingest(feed,mbo.audit);
@@ -293,6 +310,34 @@ function rolling(){
   // No candidate or reference of a kind: a dash, never 0% or 100%.
   assert.deepEqual(last.panel.native.find(c=>c[0]==='停損').slice(1),['0','0','0','—','—']);
 }
+// Same two prices and quantities throughout. Deliberately relabel the true
+// events on a second run: the detector must never adapt to reference IDs.
+function balanced(){
+  for(const reverse of [false,true])for(const calibrated of [false,true]){
+    const s=session();
+    for(let i=0;i<130;i++){
+      // Learn the source convention before the measured interval, or
+      // deliberately start cold so the first four split pairs pass.
+      if(calibrated&&i>=108&&i<113)assert.equal(s.step(1000,'sweep',0),'');
+      else assert.equal(s.step(),'');
+    }
+    for(let i=0;i<10;i++){
+      const split=i%2===1;
+      assert.equal(s.step(1000,'sweep',split?20:0),'');
+      if(split===reverse){
+        const end=s.clock.now-5;
+        for(const key of ['local','native'])s.note(key,end,end,3);
+      }
+    }
+    for(let i=0;i<7;i++)assert.equal(s.step(),'');
+    const out=s.read(20);
+    assert.deepEqual(out.timing.adaptive,[10,5,5,5]);
+    const n=calibrated?5:9,hits=reverse?n-5:5;
+    assert.deepEqual(out.timing.balanced,[n,hits,hits,hits]);
+    assert.equal(out.timing.source,10);
+    assert.deepEqual(out.panel.native.find(row=>row[0]==='降噪掃單').slice(1,4),[String(n),'5',String(hits)]);
+  }
+}
 function interruption(){
   const s=session();let i=0;
   while(++i<=400)assert.equal(mixed(s,i),'');
@@ -340,6 +385,6 @@ function capacity(){
     else{assert.match(issue,/事件過多/);assert.equal(out,undefined);assert(!('stats' in s.read(900)))}
   }
 }
-for(const test of [scoring,freshness,warmup,window,threeWay,noSample,tape,halves,rolling,interruption,quiet,capacity])test();
+for(const test of [scoring,freshness,warmup,window,threeWay,noSample,tape,halves,rolling,balanced,interruption,quiet,capacity])test();
 console.log('PASS: readiness, fixed scoring window, exact matching and ID-free two-price diagnostic; '+
   'warm-up, 900 s rolling window, three-way pairing, empty samples, cut tape, breaks and event limits');

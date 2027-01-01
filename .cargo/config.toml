@@ -1,0 +1,3 @@
+# Local to this checkout. Explicit -j and CARGO_BUILD_JOBS take precedence.
+[build]
+jobs = 2

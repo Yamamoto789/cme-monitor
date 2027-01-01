@@ -1,12 +1,17 @@
 //! Live-only ATAS classification. Raw prints are the only volume source.
 //! Annotation callbacks supply evidence and never enter Book::trade.
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{HashMap, VecDeque};
+
+mod alignment;
 
 const WINDOW: i64 = 100;
 const HISTORY: usize = 64;
 const MAX_KEYS: usize = 8192;
+const MAX_ICE: usize = 1024;
 const GRACE: i64 = 350;
+// A fill and the book update it caused may arrive in either order, this far apart.
+const PAIR: i64 = 1500;
 
 #[derive(Clone, Copy)]
 pub struct Print {
@@ -32,87 +37,150 @@ struct Event {
     refreshes: u32,
     priority: bool,
     native: bool,
+    stop_tagged: bool,
+    crossed: bool,
+    chart_clock: Option<(i64, i64)>,
     // Never include exchange keys in outbound JSON.
     key: i64,
 }
 impl Event {
     fn public(&self) -> Value {
-        json!({"id":self.id,"kind":self.kind,"side":self.side,"ms":self.ms,
+        let mut row = json!({"id":self.id,"kind":self.kind,"side":self.side,"ms":self.ms,
             "end":self.end,"lo":self.lo,"hi":self.hi,"qty":self.qty,"orders":self.orders,
             "fills":self.fills,"hidden":self.hidden,"refreshes":self.refreshes,
-            "priority":self.priority,"native":self.native})
+            "priority":self.priority,"native":self.native});
+        if self.stop_tagged {
+            row["stopTagged"] = json!(true);
+        }
+        if self.crossed {
+            row["crossed"] = json!(true);
+        }
+        if let Some((ms, end)) = self.chart_clock {
+            row["clockShift"] = json!(end - self.end);
+            row["ms"] = json!(ms);
+            row["end"] = json!(end);
+        }
+        row
+    }
+    // Whether both describe one occurrence, whichever source saw it first.
+    fn same(&self, e: &Event) -> bool {
+        self.kind == e.kind
+            && self.side == e.side
+            && if self.native == e.native {
+                self.key == e.key && self.ms == e.ms
+            } else {
+                // A label may start a cascade at another print than local inference.
+                if e.kind == "sweep" {
+                    return self.key == e.key && self.end.abs_diff(e.end) <= PAIR as u64;
+                }
+                (self.ms - e.ms).abs() <= 1000
+                    && (self.key == e.key
+                        || (e.kind == "stop"
+                            && self.ms <= e.end
+                            && e.ms <= self.end
+                            && self.lo <= e.hi
+                            && e.lo <= self.hi))
+            }
     }
 }
 
 #[derive(Default)]
 struct Cluster {
     event: Event,
-    ids: HashSet<i64>,
-    last: i64,
+    // Prints behind the event, oldest first. Prices only move with the aggressor.
+    run: VecDeque<Print>,
+    ids: HashMap<i64, usize>,
+    formed: bool,
 }
 impl Cluster {
     fn add(&mut self, t: Print, kind: &'static str, native: bool) -> Option<Event> {
-        let e = &mut self.event;
-        let forward = if t.side == 'B' {
-            t.p >= self.last
-        } else {
-            t.p <= self.last
-        };
-        if e.side != t.side
-            || t.ms < e.end
-            || t.ms - e.ms > WINDOW
+        let forward = self.run.back().is_some_and(|last| {
+            if t.side == 'B' {
+                t.p >= last.p
+            } else {
+                t.p <= last.p
+            }
+        });
+        let mut fresh = self.event.side != t.side
+            || t.ms < self.event.end
             || !forward
-            || (kind == "sweep" && e.key != t.active)
-            || self.ids.len() >= MAX_KEYS
-        {
-            *e = Event {
-                kind,
-                side: t.side,
-                ms: t.ms,
-                lo: t.p,
-                hi: t.p,
-                key: t.active,
-                native,
-                ..Default::default()
-            };
-            self.ids.clear();
+            || (kind == "sweep" && self.event.key != t.active)
+            || self.run.len() >= MAX_KEYS;
+        if !fresh && t.ms - self.event.ms > WINDOW {
+            // Prints of a finished event are never reused. Until a stop run qualifies,
+            // an early print must not anchor the window and hide what follows it.
+            fresh = kind == "sweep" || self.formed;
+            while !fresh && self.run.front().is_some_and(|v| t.ms - v.ms > WINDOW) {
+                self.drop_first();
+            }
         }
-        self.last = t.p;
-        self.ids.insert(t.active);
-        e.end = t.ms;
-        e.qty += t.qty;
-        e.orders = self.ids.len();
-        e.fills += 1;
-        e.lo = e.lo.min(t.p);
-        e.hi = e.hi.max(t.p);
-        let pass = if kind == "sweep" {
+        if fresh {
+            self.event = Event::default();
+            self.run.clear();
+            self.ids.clear();
+            self.formed = false;
+        }
+        self.run.push_back(t);
+        *self.ids.entry(t.active).or_default() += 1;
+        let first = self.run[0];
+        self.event = Event {
+            kind,
+            side: t.side,
+            ms: first.ms,
+            end: t.ms,
+            lo: first.p.min(t.p),
+            hi: first.p.max(t.p),
+            qty: self.event.qty + t.qty,
+            orders: self.ids.len(),
+            fills: self.run.len(),
+            key: first.active,
+            native,
+            ..Default::default()
+        };
+        let e = &self.event;
+        self.formed = if kind == "sweep" {
             e.hi > e.lo
         } else {
             e.qty >= 100 && e.hi - e.lo >= 2 && (native || e.orders >= 2)
         };
-        pass.then(|| e.clone())
+        self.formed.then(|| e.clone())
+    }
+    fn drop_first(&mut self) {
+        let Some(t) = self.run.pop_front() else {
+            return;
+        };
+        self.event.qty -= t.qty;
+        if let Some(n) = self.ids.get_mut(&t.active) {
+            *n -= 1;
+            if *n == 0 {
+                self.ids.remove(&t.active);
+            }
+        }
     }
 }
 
 #[derive(Default)]
 struct Events {
     history: VecDeque<Event>,
+    // Last state of each iceberg. One that outlives the history keeps its serial.
+    ice: HashMap<IceKey, Event>,
     next: u64,
 }
 impl Events {
     fn publish(&mut self, mut e: Event) {
-        let prior = self.history.iter().position(|v| {
-            v.kind == e.kind
-                && v.side == e.side
-                && if e.kind == "iceberg" {
-                    v.key == e.key && v.lo == e.lo
-                } else {
-                    v.key == e.key
-                        && (v.ms == e.ms || (v.native != e.native && (v.ms - e.ms).abs() <= 1000))
-                }
-        });
-        if let Some(i) = prior {
-            let old = &self.history[i];
+        let place = (e.key, e.lo, e.side);
+        let ice = e.kind == "iceberg";
+        let prior = if ice {
+            self.ice.get(&place)
+        } else {
+            // One late label replaces at most one local occurrence. Prefer an
+            // existing label, then an identical aggressor and the nearest start.
+            self.history
+                .iter()
+                .filter(|v| v.same(&e))
+                .min_by_key(|v| (!v.native, v.key != e.key, v.ms.abs_diff(e.ms)))
+        };
+        if let Some(old) = prior {
             if old.native && !e.native {
                 return;
             }
@@ -120,10 +188,17 @@ impl Events {
                 return;
             }
             e.id = old.id;
-            self.history.remove(i);
+            self.history.retain(|v| v.id != e.id);
         } else {
             self.next += 1;
             e.id = self.next;
+        }
+        if ice {
+            if self.ice.len() >= MAX_ICE && !self.ice.contains_key(&place) {
+                let oldest = self.ice.iter().min_by_key(|(_, v)| v.end).map(|(&k, _)| k);
+                self.ice.remove(&oldest.unwrap());
+            }
+            self.ice.insert(place, e.clone());
         }
         self.history.push_front(e);
         self.history.truncate(HISTORY);
@@ -137,27 +212,118 @@ impl Events {
     }
 }
 
+// Exchange order ID, price, resting side.
+type IceKey = (i64, i64, char);
+
+/// Visible size that grew or went to the back of the queue. The exchange refreshes a
+/// native iceberg only once its display is used up, while an owner may add size at any
+/// time. It counts as a refill only if passive fills cover all `need` lots shown before.
+struct Refill {
+    need: i64,
+    grown: i64,
+    renewed: bool,
+    at: i64,
+}
+/// One resting order at one price. `start` and `end` are print times. All other times
+/// are gateway times.
 #[derive(Default)]
 struct Ice {
     start: i64,
-    last: i64,
-    peak: i64,
+    end: i64,
+    touched: i64,
     executed: i64,
     fills: usize,
+    // Shown size and queue position in the latest update, None until one arrives.
+    shown: Option<i64>,
+    rank: Option<u64>,
+    // Openly displayed: the largest size, and the first one plus later additions.
+    peak: i64,
+    open: i64,
+    // Reductions still without a fill, and fills still without a reduction. Fills keep
+    // their own size, because the update after a fill reflects all of it.
     cut: i64,
-    unpaired: i64,
-    hit: bool,
+    cut_at: i64,
+    spare: i64,
+    unpaired: VecDeque<i64>,
+    split: bool,
+    filled_at: i64,
+    waiting: Vec<Refill>,
     refills: u32,
     priority: bool,
+    hidden: i64,
 }
 impl Ice {
-    fn pair(&mut self) {
-        let matched = self.unpaired.min(self.cut);
-        if matched > 0 {
-            self.hit = true;
-            self.unpaired -= matched;
-            self.cut -= matched;
+    fn expire(&mut self, ms: i64) {
+        if ms - self.cut_at > PAIR {
+            self.cut = 0;
         }
+        if ms - self.filled_at > PAIR {
+            self.spare = 0;
+            self.unpaired.clear();
+            self.split = false;
+        }
+        self.waiting.retain(|r| ms - r.at <= PAIR);
+    }
+    // A plain reduction has the first claim on a fill, a possible refill the second.
+    fn pair(&mut self) {
+        let matched = self.spare.min(self.cut);
+        self.cut -= matched;
+        self.take(matched);
+    }
+    fn take(&mut self, mut n: i64) {
+        self.spare -= n;
+        while let Some(left) = self.unpaired.front_mut().filter(|_| n > 0) {
+            let used = n.min(*left);
+            *left -= used;
+            n -= used;
+            self.split = *left > 0;
+            if !self.split {
+                self.unpaired.pop_front();
+            }
+        }
+    }
+    // One fill may fit several changes. A returned ID whose fills are all known needs no
+    // more proof. Otherwise prefer the same batch, then the least extra size, and
+    // none while that one still lacks its fill.
+    fn refill(&mut self) -> bool {
+        let before = self.refills;
+        while let Some(i) = (0..self.waiting.len())
+            .rev()
+            .min_by_key(|&i| {
+                (
+                    self.waiting[i].need > 0,
+                    self.waiting[i].at != self.filled_at,
+                    self.waiting[i].grown,
+                )
+            })
+            .filter(|&i| self.waiting[i].need <= self.spare)
+        {
+            let r = self.waiting.remove(i);
+            self.take(r.need);
+            // The rest of that fill came out of the size just added. It cannot vouch
+            // for another change as well.
+            if std::mem::take(&mut self.split) {
+                self.spare -= self.unpaired.pop_front().unwrap_or(0);
+            }
+            self.open -= r.grown;
+            self.refills += 1;
+            self.priority |= r.renewed;
+            // When updates run ahead of fills, the others may still be owed theirs.
+            for other in &mut self.waiting {
+                other.at = other.at.max(r.at);
+            }
+        }
+        self.refills > before
+    }
+    // A partly filled order that still rests keeps its total between visits.
+    fn live(&self, ms: i64) -> bool {
+        let idle = ms - self.touched;
+        idle <= PAIR
+            || self.fills > 0
+                && match self.shown {
+                    Some(q) => q > 0,
+                    None => idle <= 5000,
+                }
     }
 }
 
@@ -181,16 +347,51 @@ pub struct Tracker {
     // Hold local classifications briefly for the independent annotation callback.
     pending: VecDeque<Event>,
     last_annotated: i64,
-    classified: HashMap<i64, i64>,
+    stop_marks: HashMap<(i64, char), alignment::StopMark>,
+    withdrawn: VecDeque<u64>,
+    // Audit only. Per-aggressor callback flags never feed either detector.
+    labels: HashMap<(i64, char), (i64, u8)>,
     seen: HashMap<i64, i64>,
-    ice: HashMap<(i64, i64, char), Ice>,
+    ice: HashMap<IceKey, Ice>,
+    // Fills that may complete an earlier refill, checked once their own update had
+    // time to claim them.
+    due: VecDeque<(i64, IceKey)>,
+    // Recheck only keys touched by this batch, after all its reductions have arrived.
+    batch_fills: Vec<IceKey>,
     last_gc: i64,
+    purged: i64,
 }
 impl Tracker {
     pub fn view(&self, settling: bool) -> Value {
-        json!({"active":self.active,"prints":self.prints,"annotated":self.annotated,"events":self.events.public(settling),"flagged":self.flagged,"provider":self.provider,
+        let mut view = json!({"active":self.active,"prints":self.prints,"annotated":self.annotated,"events":self.events.public(settling),"flagged":self.flagged,"provider":self.provider,
             "audit":{"raw":self.raw.public(settling),"native":self.native.public(settling),
-                "rawSeq":self.raw.next,"nativeSeq":self.native.next,"at":self.ticked}})
+                "rawSeq":self.raw.next,"nativeSeq":self.native.next,"at":self.ticked}});
+        if !settling {
+            view["audit"]["sweepLinks"] = json!(self.sweep_links());
+            if !self.withdrawn.is_empty() {
+                view["withdrawn"] = json!(self.withdrawn);
+            }
+        }
+        if !settling && !self.raw.history.is_empty() {
+            // Export only local serials and flags. Callback time and tape
+            // receipt time can differ, so these are hints, never scored hits.
+            let flags: Vec<_> = self
+                .raw
+                .history
+                .iter()
+                .filter(|e| e.kind == "sweep")
+                .map(|e| {
+                    let bits = self
+                        .labels
+                        .get(&(e.key, e.side))
+                        .filter(|(ms, _)| ms.abs_diff(e.end) <= 1500)
+                        .map_or(0, |v| v.1);
+                    (e.id, bits)
+                })
+                .collect();
+            view["audit"]["sweepLabels"] = json!(flags);
+        }
+        view
     }
     pub fn counts(&self) -> [usize; 3] {
         ["iceberg", "sweep", "stop"]
@@ -214,44 +415,61 @@ impl Tracker {
     }
     pub fn tick(&mut self, ms: i64) {
         self.ticked = ms;
+        while let Some(key) = self.batch_fills.pop() {
+            if let Some(x) = self.ice.get_mut(&key) {
+                if x.waiting.last().is_some_and(|r| r.at == x.filled_at) && x.refill() {
+                    self.check_ice(key);
+                }
+            }
+        }
         while self.pending.front().is_some_and(|e| ms - e.end >= GRACE) {
             let e = self.pending.pop_front().unwrap();
+            if e.kind == "sweep" {
+                self.chart_sweep(e);
+                continue;
+            }
             let suppressed = match e.kind {
                 "stop" => {
                     self.provider == 1
                         || (self.last_annotated > 0 && self.last_annotated >= e.ms - 1500)
                 }
-                "sweep" => self.classified.contains_key(&e.key),
                 _ => false,
             };
             if !suppressed {
                 self.events.publish(e);
             }
         }
+        while self.due.front().is_some_and(|v| v.0 <= ms) {
+            let key = self.due.pop_front().unwrap().1;
+            let refilled = |x: &mut Ice| ms - x.filled_at >= GRACE && x.refill();
+            if self.ice.get_mut(&key).is_some_and(refilled) {
+                self.check_ice(key);
+            }
+        }
         if ms - self.last_gc >= 500 {
             self.last_gc = ms;
-            self.ice.retain(|_, x| ms - x.last <= 5000);
-            self.classified.retain(|_, v| ms - *v <= 2500);
+            self.ice.retain(|_, x| x.live(ms));
+            self.stop_marks.retain(|_, v| ms - v.ms <= 6000);
+            self.labels.retain(|_, v| ms - v.0 <= 6000);
             self.seen.retain(|_, v| ms - *v <= 5000);
         }
     }
-    fn ice_entry(&mut self, key: (i64, i64, char), ms: i64) -> Option<&mut Ice> {
+    fn ice_entry(&mut self, key: IceKey, ms: i64) -> Option<&mut Ice> {
         if self.ice.len() >= MAX_KEYS && !self.ice.contains_key(&key) {
-            return None;
+            // Mostly cancels waiting for a fill that never comes. They must not keep
+            // out orders that trade. Scan at most once per batch.
+            if self.purged != ms {
+                self.purged = ms;
+                self.ice
+                    .retain(|_, x| x.touched == ms || (x.fills > 0 && ms - x.touched <= 5000));
+            }
+            if self.ice.len() >= MAX_KEYS {
+                return None;
+            }
         }
         let x = self.ice.entry(key).or_default();
-        if x.start == 0 || ms - x.last > 5000 || ms < x.last {
-            *x = Ice {
-                start: ms,
-                ..Default::default()
-            };
-        }
-        if ms - x.last > 1500 {
-            x.cut = 0;
-            x.unpaired = 0;
-            x.hit = false;
-        }
-        x.last = ms;
+        x.expire(ms);
+        x.touched = ms;
         Some(x)
     }
     pub fn trade(&mut self, t: Print, passive: i64, now: i64) {
@@ -263,6 +481,7 @@ impl Tracker {
         } else {
             if let Some(e) = self.sweep.add(t, "sweep", false) {
                 self.raw.publish(e.clone());
+                self.align_chart(e.key, e.side);
                 self.hold(e);
             }
             if let Some(e) = self.stop.add(t, "stop", false) {
@@ -275,16 +494,34 @@ impl Tracker {
         }
         let key = (passive, t.p, if t.side == 'B' { 'A' } else { 'B' });
         if let Some(x) = self.ice_entry(key, now) {
+            if x.fills == 0 {
+                x.start = t.ms;
+            }
+            x.end = x.end.max(t.ms);
             x.executed += t.qty;
             x.fills += 1;
-            x.unpaired += t.qty;
+            // Keep pending evidence bounded even if a passive ID stops updating.
+            if x.unpaired.len() >= HISTORY {
+                x.spare -= x.unpaired.pop_front().unwrap_or_default();
+                x.split = false;
+            }
+            let first_in_batch = x.filled_at != now;
+            x.spare += t.qty;
+            x.unpaired.push_back(t.qty);
+            x.filled_at = now;
             x.pair();
+            // This may be the late fill of a refill already seen, or an ordinary fill
+            // whose own reduction is still to come. Decide when that is known.
+            if first_in_batch && !x.waiting.is_empty() {
+                self.batch_fills.push(key);
+                self.due.push_back((now + GRACE, key));
+            }
             self.check_ice(key);
         }
     }
     // Old and new are absolute price, side, quantity, queue priority.
     pub fn order(&mut self, id: i64, old: Option<Level>, new: Option<Level>, ms: i64) {
-        let Some((p, s, q, pri)) = old.or(new) else {
+        let Some((p, s, ..)) = old.or(new) else {
             return;
         };
         let key = (id, p, s);
@@ -294,37 +531,67 @@ impl Tracker {
         }
         let prev = old.map_or(0, |v| v.2);
         let next = new.map_or(0, |v| v.2);
-        let renewed = old.is_some() && pri.is_some() && new.is_some_and(|v| v.3 > pri);
-        if prev <= next && !self.ice.contains_key(&key) {
+        let rank = new.and_then(|v| v.3);
+        let later = |before: Option<u64>| before.is_some() && rank > before;
+        let mut renewed = old.is_some_and(|v| later(v.3));
+        if (old.is_none() || (prev == next && !renewed)) && !self.ice.contains_key(&key) {
             return;
         }
         let Some(x) = self.ice_entry(key, ms) else {
             return;
         };
-        x.peak = x.peak.max(q).max(next);
+        // A refresh may also arrive as a delete followed by the same ID.
+        let returned = old.is_none() && x.shown == Some(0) && ms - x.cut_at <= PAIR;
+        renewed |= returned && later(x.rank);
+        if x.peak == 0 {
+            x.open = if old.is_some() { prev } else { next };
+        }
+        let grown = if x.peak == 0 && old.is_none() {
+            0
+        } else {
+            (next - prev).max(0)
+        };
+        x.peak = x.peak.max(prev).max(next);
+        x.open += grown;
         if prev > next {
             x.cut += prev - next;
+            x.cut_at = ms;
             x.pair();
         }
-        // Same visible quantity with changed priority and a passive execution
-        // can represent a full refill without a separate reduction callback.
-        if renewed && next >= prev && x.unpaired > 0 {
-            x.hit = true;
-            x.unpaired = 0;
+        if returned || (old.is_some() && next > 0 && (grown > 0 || renewed)) {
+            if x.waiting.len() >= 8 {
+                x.waiting.remove(0);
+            }
+            x.waiting.push(Refill {
+                need: if returned {
+                    std::mem::take(&mut x.cut)
+                } else {
+                    prev.min(next)
+                },
+                grown,
+                renewed,
+                at: ms,
+            });
         }
-        if x.hit && (next > prev || (renewed && next == prev)) {
-            x.refills += 1;
-            x.hit = false;
-            x.priority |= renewed;
+        x.shown = Some(next);
+        x.rank = rank.or(old.and_then(|v| v.3)).or(x.rank);
+        // The rest of a fill that emptied the display belongs to the same ID returning.
+        if next > 0 && x.refill() {
+            self.check_ice(key);
         }
-        self.check_ice(key);
     }
-    fn check_ice(&mut self, key: (i64, i64, char)) {
-        let x = &self.ice[&key];
-        let hidden = x.executed - x.peak;
+    // Called after a fill or a confirmed refill only, so an event never moves to the
+    // time of a cancel. Its end is the last fill, not when the batch was processed.
+    fn check_ice(&mut self, key: IceKey) {
+        let Some(x) = self.ice.get_mut(&key) else {
+            return;
+        };
+        // What was proven earlier stays proven when more size is shown openly.
+        let hidden = (x.executed - x.peak.max(x.open)).max(x.hidden);
         if x.peak == 0 || hidden < 5 || x.refills < if x.priority { 1 } else { 2 } {
             return;
         }
+        x.hidden = hidden;
         let e = Event {
             kind: "iceberg",
             key: key.0,
@@ -332,7 +599,7 @@ impl Tracker {
             lo: key.1,
             hi: key.1,
             ms: x.start,
-            end: x.last,
+            end: x.end,
             qty: x.executed,
             fills: x.fills,
             orders: 1,
@@ -358,26 +625,34 @@ impl Tracker {
         }
         let stop = matches!(kind, 8 | 9);
         let sweep = matches!(kind, 10 | 11);
-        if (sweep || stop) && self.classified.len() < MAX_KEYS {
-            self.classified.insert(t.active, now);
+        let key = (t.active, t.side);
+        if self.labels.len() < MAX_KEYS || self.labels.contains_key(&key) {
+            let entry = self.labels.entry(key).or_insert((t.ms, 0));
+            if entry.0.abs_diff(t.ms) > 1500 {
+                *entry = (t.ms, 0);
+            }
+            entry.0 = entry.0.max(t.ms);
+            entry.1 |= if stop {
+                2
+            } else if sweep {
+                4
+            } else {
+                1
+            };
         }
-        // A late ATAS stop classification supersedes a tentative local sweep.
-        // Defer display of cascades whenever a native stream is active.
         if stop {
-            self.events
-                .history
-                .retain(|e| e.native || e.kind != "sweep" || e.key != t.active);
+            self.mark_stop(t);
             self.flagged[2] += 1;
             self.ats_sweep = Cluster::default();
             if let Some(e) = self.ats_stop.add(t, "stop", true) {
                 self.native.publish(e.clone());
-                self.events.publish(e);
+                self.chart_stop(e);
             }
         } else if sweep {
             self.flagged[1] += 1;
             if let Some(e) = self.ats_sweep.add(t, "sweep", true) {
                 self.native.publish(e.clone());
-                self.events.publish(e);
+                self.chart_sweep(e);
             }
         }
     }
@@ -389,9 +664,7 @@ impl Tracker {
         // Each history supplies its own prior: the chart may inherit local fills,
         // refills and start time, but the native audit must never do so.
         for events in [&mut self.events, &mut self.native] {
-            let prior = events.history.iter().find(|v| {
-                v.kind == "iceberg" && v.key == t.active && v.lo == t.p && v.side == t.side
-            });
+            let prior = events.ice.get(&(t.active, t.p, t.side));
             let e = Event {
                 kind: "iceberg",
                 key: t.active,
@@ -415,6 +688,8 @@ impl Tracker {
 }
 type Level = (i64, char, i64, Option<u64>);
 
+#[cfg(test)]
+mod evidence_tests;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -583,11 +858,31 @@ mod tests {
         v.as_array().unwrap().len()
     }
     #[test]
+    fn audit_sweep_labels_are_side_scoped_and_separate_from_scoring() {
+        let mut t = Tracker::default();
+        let x = p(1000, 97979797, 400, 3);
+        t.annotate(6, x, 1, 1000);
+        t.trade(x, 0, 1000);
+        t.trade(p(1001, x.active, 401, 1), 0, 1001);
+        let raw = audit(&t)["raw"].clone();
+        t.annotate(9, Print { side: 'A', ..x }, 2, 1020);
+        assert_eq!(audit(&t)["sweepLabels"], json!([[1, 1]]));
+        t.annotate(8, x, 3, 1050);
+        t.annotate(10, x, 4, 1100);
+        assert_eq!(audit(&t)["sweepLabels"], json!([[1, 7]]));
+        assert_eq!(audit(&t)["raw"], raw);
+        assert!(!audit(&t).to_string().contains("97979797"));
+        assert!(t.view(true)["audit"].get("sweepLabels").is_none());
+        t.tick(8000);
+        assert!(t.labels.is_empty());
+        assert_eq!(audit(&t)["sweepLabels"], json!([[1, 0]]));
+    }
+    #[test]
     fn audit_starts_empty_and_reports_last_tick() {
         let mut t = Tracker::default();
         assert_eq!(
             audit(&t),
-            json!({"raw":[],"native":[],"rawSeq":0,"nativeSeq":0,"at":0})
+            json!({"raw":[],"native":[],"rawSeq":0,"nativeSeq":0,"at":0,"sweepLinks":[]})
         );
         t.tick(1234);
         t.tick(1250);

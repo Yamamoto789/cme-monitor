@@ -1,4 +1,5 @@
-// Offline checks for the trade timing rows. Synthetic values only: no socket, chart or feed.
+// Offline checks for the trade timing rows and the order book image. Synthetic values only: no chart
+// or feed. The book checks use a private socket under a temporary home, never the gateway's.
 // Run with a bridge DLL path to check that build instead of the source compiled in here.
 using System;
 using System.Collections;
@@ -21,6 +22,11 @@ void Check(bool ok, string what)
     Console.WriteLine((ok ? "ok    " : "FAIL  ") + what);
 }
 long Unix(DateTime utc) => (utc.Ticks - DateTime.UnixEpoch.Ticks) / Us;
+
+Check(!AtasMboBridge.NeedsSnapshot(1000, 3999), "normal heartbeat keeps the current snapshot");
+Check(AtasMboBridge.NeedsSnapshot(1000, 4000) && AtasMboBridge.NeedsSnapshot(1000, 3601000),
+    "timeout and sleep require a new snapshot");
+Check(AtasMboBridge.NeedsSnapshot(1000, 999), "wall clock rollback discards pending deltas");
 
 // Source time
 var utc = new DateTime(2026, 12, 31, 14, 30, 0, DateTimeKind.Utc).AddTicks(1234567);
@@ -92,6 +98,30 @@ byte[] Wire(IList batch)
     return stream.ToArray();
 }
 long[][] Rows(IList batch) => Wire(batch).Chunk(8).Skip(2).Select(b => BitConverter.ToInt64(b)).Chunk(6).ToArray();
+// Verify the exact depth prefix consumed by the Rust CME3 parser.
+MarketDataArg DomLevel(bool bid, decimal p, decimal qty) => new()
+    { DataType = bid ? MarketDataType.Bid : MarketDataType.Ask, Price = p, Volume = qty };
+IList Depth(IEnumerable<MarketDataArg> data,long last=990,long capture=1000) =>
+    (IList)type.GetMethod("DepthRows", Any)!.Invoke(null, [data,last,capture])!;
+var levels = new[] {DomLevel(false,100.25m,2), DomLevel(true,100,3)};
+var depthBatch=Depth(levels);
+var prefix=Rows(depthBatch);
+Check(prefix.Length==3 && prefix[0].SequenceEqual(new long[]{23,2,0,0,990,1000})
+    && prefix[1].SequenceEqual(new long[]{21,0,400,3,0,0}) && prefix[2].SequenceEqual(new long[]{22,0,401,2,0,0}),
+    "CME3 DOM prefix matches Rust fixture, prices in quarter ticks");
+var big=Rows(Depth(Enumerable.Range(0,230).SelectMany(i=>new[]{DomLevel(true,100-i*.25m,1),DomLevel(false,100.25m+i*.25m,1)}).Reverse()));
+Check(big.Length==401 && big[1][2]==400 && big[200][2]==201 && big[201][2]==401 && big[400][2]==600,"best 200 per side in price order");
+bool Rejected(Action run) {
+    try {run();return false;} catch(TargetInvocationException e) when (e.InnerException is InvalidDataException){return true;}
+}
+Check(Rejected(()=>Depth(levels,0)) && Rejected(()=>Depth(levels,1001)),
+    "CME3 never substitutes timer ticks");
+bool Omitted(IEnumerable<MarketDataArg> data) {
+    try { return Depth(data) == null; }
+    catch(TargetInvocationException e) when (e.InnerException is InvalidDataException) { return true; }
+}
+Check(Omitted(levels.Take(1)) && Omitted(new[]{levels[0],DomLevel(true,101,3)}),
+    "CME3 never publishes incomplete or crossed depth");
 MarketDataArg Trade(TradeDirection side, long passive, DateTime time) => new()
 {
     Direction = side, Price = 25000.25m, Volume = 3, Time = time, ExchangeOrderId = passive, AggressorExchangeOrderId = 88
@@ -145,6 +175,9 @@ Check(all.All(b => b.Length % 2 == 0 && b.Chunk(2).All(p => p[0][0] == 20 && p[1
     $"100000 concurrent trades stay paired in {all.Count} batches");
 var order = all.SelectMany(b => b).Where(x => x[0] == 20).Select(x => x[2]).ToArray();
 Check(order.Zip(order.Skip(1)).All(p => p.Second >= p.First), "receive times follow row order");
+
+if (args.Length == 0) BookTests.Rules(Check);
+await BookTests.Stream(type, Check);
 
 Console.WriteLine($"{passed} passed, {failed} failed");
 return failed == 0 ? 0 : 1;

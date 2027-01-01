@@ -6,10 +6,12 @@ const {setTimeout:delay}=require('node:timers/promises');
 function readAudit(goal){
   const d=rit.feed,m=d?.mbo,a=ritAudit;
   const status=$('ritAuditStatus').textContent;
-  if(!a||!m?.audit||Date.now()-m.audit.at>1500)return {status,mode:$('mode').textContent};
+  const now=Date.now();
+  if(!a||!m?.audit||now-m.audit.at>1500||m.audit.at>now+250||d.orderMs>now+250||d.depthMs>now+250||
+    now-d.seen*1000>=3000||now-d.seen*1000< -250||(d.chartMs&&(now-d.chartMs>=500||now-d.chartMs< -250)))return {status,mode:$('mode').textContent};
   // Count a complete window only once the detector has actual size/span baselines.
   // Keep it within the dashboard's rolling 15 minutes even on the last poll.
-  const to=a.at-6000,from=Math.max(a.first+120000,(a.readyAt||a.at)+1000,to-goal*1000);
+  const to=a.at-6000,from=Math.max(a.scoreFrom??a.first+120000,(a.readyAt||a.at)+1000,to-goal*1000);
   const result={symbol:d.symbol,epoch:d.epoch,mode:$('mode').textContent,ageMs:Date.now()-Math.floor(d.seen*1000),
     levels:d.rows.length,provider:m.provider,active:m.active,prints:m.prints,annotated:m.annotated,
     baselineMs:a.readyAt?a.readyAt-a.first:null,hasLabels:a.hasLabels,hasRaw:a.hasRaw,clocks:a.clockCounts,
@@ -18,20 +20,33 @@ function readAudit(goal){
   if(to<=from)return result;
   const valid=e=>e.end>=from&&e.end<=to;
   const groups=[a.mbp.filter(valid),[...a.local.values()].filter(valid),[...a.native.values()].filter(valid)];
+  if(a.hasLinks)result.alignment=sweepAlignment(a.local,a.native,from,to+1,from);
   result.stats={};
   for(const k of ['sweep','iceberg','stop']){
     const [p,r,t]=groups.map(list=>list.filter(e=>e.kind===k));
     const pairs=[[p,r],[p,t],[r,t]];
     result.stats[k]={counts:[p.length,r.length,t.length],hits:pairs.map(([a,b])=>auditMatches(a,b))};
+    if(k==='iceberg'&&a.refined){
+      const list=a.refinedEvents.filter(e=>valid(e)&&e.kind===k);
+      result.stats.replenishIceberg={counts:[list.length,r.length,t.length],
+        hits:[auditMatches(list,r),auditMatches(list,t),auditMatches(r,t)]};
+    }
     if(k==='sweep'){
       if(a.fixed){
         const fixed=a.fixedSweeps.filter(valid);
         const score=list=>[list.length,auditMatches(list,t),auditMatches(list,t,true),auditMatches(list,r,true)];
-        result.timing={fixed:score(fixed),adaptive:score(p),
+        result.timing={fixed:score(fixed),adaptive:score(p),filtered:score(p.filter(e=>e.confirmed)),
+          balanced:score(p.filter(e=>e.balanced)),
           mediumPlus:score(p.filter(e=>e.grade!=='weak')),strong:score(p.filter(e=>e.grade==='strong')),
           medium:score(p.filter(e=>e.grade==='medium')),weak:score(p.filter(e=>e.grade==='weak')),
           source:p.filter(e=>e.clock==='source').length,receive:p.filter(e=>e.clock==='receive').length,
           ms:p.filter(e=>e.clock==='ms').length};
+        if(a.refined){
+          const split=a.refinedEvents.filter(e=>valid(e)&&e.kind===k);
+          result.timing.refined=score(split);
+          result.timing.focus=score(split.filter(focusSweep));
+          result.timing.size=score(split.filter(e=>e.qty>=3));
+        }
         const widths=p.filter(e=>e.clock!=='ms').map(e=>e.windowUs);
         if(widths.length)result.timing.windowUs=[Math.min(...widths),Math.max(...widths)];
       }
@@ -40,6 +55,7 @@ function readAudit(goal){
         result.legacy=[r,t].map(ref=>({signals:old.length,hits:auditMatches(old,ref),exact:auditMatches(old,ref,true)}));
       }
       result.stats[k].exact=pairs.map(([a,b])=>auditMatches(a,b,true));
+      result.sweepLabels=sweepLabelSummary(r,t);
       const wide=e=>e.hi-e.lo>=2;
       result.span2={counts:[p,r,t].map(list=>list.filter(wide).length),
         hits:pairs.map(([a,b])=>auditMatches(a.filter(wide),b.filter(wide)))};

@@ -24,12 +24,24 @@ interface MbpEvent {
   /** NQ only: volume at the starting price and its last visible resting size. */
   firstQty?:number;restingBefore?:number;
   clock?:SweepClock;grade?:SweepGrade;windowUs?:number;spanUs?:number;
+  /** Adaptive NQ sweeps only, and always set there. True when the book and tape seen before the first print
+   *  fit a sweep. Never an exchange confirmation. False also covers missing evidence, so a filter on true
+   *  trades recall for fewer candidates. */
+  confirmed?:boolean;
+  /** Adaptive NQ sweeps only, and always set there. False when the run looks like several orders in a row.
+   *  Either no price step shares one source instant although this source normally stamps them together, or
+   *  the steps are slow and a visible price they passed was not traded out. Lot size never counts and the
+   *  book never decides alone, so missing evidence reads true. An estimate, not an order identity. */
+  balanced?:boolean;
   /** Stop: pushes, pace of the last push against the earlier ones, and volume rate against the prior minute. */
   waves?:number;accel?:number;pace?:number;
   /** Iceberg: resting side, refills seen, net refilled, largest and current displayed size. */
   resting?:'bid'|'ask';refills?:number;refilled?:number;peak?:number;shown?:number;
 }
-interface MbpSignalCore {trade(t:MbpTrade):void;depth(d:MbpDepth):void;reset():void;resetDepth():void;events():MbpEvent[]}
+interface MbpHistogram {bins:Float64Array;total:number;origin:number}
+interface MbpBaseline {sizes:MbpHistogram;spans:MbpHistogram;seen:number}
+interface MbpCalibration {seed?:MbpBaseline;snapshot?:()=>MbpBaseline}
+interface MbpSignalCore {trade(t:MbpTrade):void;depth(d:MbpDepth):void;reset():void;resetDepth(interrupted?:boolean):void;events():MbpEvent[]}
 interface MbpPrint extends PrintTime {ts:number;key:number;qty:number;dir:Direction;gap:boolean;breakBefore?:boolean}
 interface MbpBook {ts:number;B:Map<number,number>;A:Map<number,number>;bestB:number;bestA:number;endB:number;endA:number}
 interface MbpRun {ts:number;from:number;ext:number;levels:number;qty:number}
@@ -48,7 +60,7 @@ interface MbpLevel {
 }
 interface MbpSecond {id:number;hi:number;lo:number;vol:number}
 
-const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,profile:'auto'|'fixed'|'legacy'='auto'):MbpSignalCore{
+const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,profile:'auto'|'fixed'|'legacy'|'refined'='auto',calibration?:MbpCalibration):MbpSignalCore{
   if(!(tick>0)||!Number.isFinite(tick))throw Error('最小跳動單位無效');
   const LIMIT=300,LAG=300,STALE=1500,SILENCE=30000;          // Merge wait, depth validity, gap without IDs.
   const GAP=100,BURST=400,WARM=100,LOOK=60,READY=30000;      // Bursts and the reference window.
@@ -58,12 +70,23 @@ const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,pr
 
   const name=symbol.toUpperCase().replace(/[^A-Z0-9]/g,''),coin=name.replace(/(USDT|USDC|FDUSD|BUSD|USD)$/,'')||name;
   const nq=profile!=='legacy'&&tick===.25&&/^NQ(?:[HMUZ]\d{1,2})?$/.test(name);
-  const adaptive=nq&&profile==='auto';
+  const refined=nq&&profile==='refined';
+  const adaptive=nq&&(profile==='auto'||refined);
   interface NqRun extends MbpRun {
     dir:Direction;firstQty:number;restingBefore?:number;clock:SweepClock;
     firstUs:number;lastUs:number;lastMs:number;windowUs:number;skipped:boolean;
+    /** Snapshot rows that still fit the run, and the volume at its current price. */
+    proof?:Map<number,number>;extQty:number;
+    /** Shortest time between two prices, and whether a visible price was passed without being traded out. */
+    stepUs:number;left:boolean;
   }
   let run:NqRun|undefined,serial=0,density=0,densityAt=0;
+  // Same-side volume at each price since the latest snapshot. Not whole once a trade is known to be missing.
+  const spent:Record<Direction,Map<number,number>>={1:new Map(),'-1':new Map()};
+  let whole=false;
+  // Price steps inside one source instant, and across two. An exchange stamps all fills of one order alike.
+  // A source that hardly ever does so stamps each print by itself, and then a difference proves nothing.
+  let joint=0,split=0;
   // Smallest notional worth marking, in quote currency. Recent trading raises it, never lowers it.
   const floor=({BTC:100000,ETH:50000} as Record<string,number>)[coin]??10000;
   let digits=0;
@@ -75,10 +98,11 @@ const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,pr
   const least=(key:number)=>floor/(key*tick);
 
   // Log-scale histogram, eight bins per octave, half-life five minutes. A quantile is the upper bin edge.
-  function spread(){
-    const bins=new Float64Array(512);
-    let total=0,origin=0;
+  function spread(seed?:MbpHistogram){
+    const bins=seed?seed.bins.slice():new Float64Array(512);
+    let total=seed?.total??0,origin=seed?.origin??0;
     return {
+      snapshot:()=>({bins:bins.slice(),total,origin}),
       add(value:number,ts:number){
         if(!total)origin=ts;
         let weight=2**((ts-origin)/300000);
@@ -105,7 +129,7 @@ const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,pr
   const levels:Record<Direction,Map<number,MbpLevel>>={1:new Map(),'-1':new Map()};
 
   function cut(){
-    run=undefined;density=0;densityAt=0;
+    run=undefined;density=0;densityAt=0;whole=false;joint=split=0;
     seconds=[];second=null;since=NaN;hi=-Infinity;lo=Infinity;volume=0;
     for(const dir of both){bursts[dir]=chains[dir]=null;touched[dir]=NaN;levels[dir].clear()}
   }
@@ -142,6 +166,15 @@ const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,pr
     }
   }
 
+  // Rows that can vouch for a run about to start at this price, if any. Size that earlier prints already
+  // took cannot vouch twice, and size left at a better price means the snapshot no longer fits the tape.
+  function vouch(rows:Map<number,number>|undefined,from:number,dir:Direction){
+    if(!adaptive||!whole||!rows)return;
+    const left=(k:number)=>(rows.get(k)??0)-(spent[dir].get(k)??0);
+    if(left(from)<=0)return;
+    for(const k of rows.keys())if((from-k)*dir>0&&left(k)>0)return;
+    return rows;
+  }
   // Group on one clock at a time. Chart time and reference alignment always
   // stay in receive milliseconds, even when the source has a different offset.
   function finishRun(ts:number){
@@ -154,9 +187,16 @@ const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,pr
     const score=Number(x.qty>=3)+Number(x.levels>=3)+Number(supported)+Number(tight)
       -Number(x.skipped)-Number(short);
     const grade:SweepGrade=score>=2&&(supported||tight)?'strong':score>=1?'medium':'weak';
+    // Consecutive orders clear the book just like one sweep does, so a cleared book cannot excuse split stamps.
+    const several=x.clock==='source'&&x.stepUs>0&&joint>=5&&joint*4>=split;
+    const loose=x.stepUs>Math.min(80,x.windowUs/2);
+    // The fine source profile groups each instant separately. With no fine source
+    // clock retain the balanced receive-time fallback, never invent precision.
+    if(refined&&x.clock!=='source'&&loose&&x.left)return;
     const timing=x.clock==='ms'?'本機同毫秒':(x.clock==='source'?'來源':'接收')+'間隔 '+spanUs+' μs';
     emit('sweep',ts,x.ext,x.dir,{start:x.ts,end:x.lastMs,qty:x.qty,from:priceOf(x.from),ticks,levels:x.levels,
       firstQty:x.firstQty,restingBefore:x.restingBefore,clock:x.clock,grade,windowUs:x.windowUs,spanUs,
+      ...(adaptive?{confirmed:!!x.proof,balanced:!several&&!(loose&&x.left)}:{}),
       evidence:timing+'，主動'+(x.dir>0?'買':'賣')+'盤從 '+px(x.from)+' 成交至 '+px(x.ext)+
         '，共 '+x.levels+' 個價位、'+x.qty+' 口。可能包含多張委託。'});
   }
@@ -173,16 +213,34 @@ const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,pr
     if(run){
       const step=(key-run.ext)*dir;
       const timeBreak=clock==='ms'?ts!==run.ts:
+        refined&&clock==='source'?(us!==run.firstUs||ts-run.ts>1):
         us<run.lastUs||us-run.lastUs>run.windowUs||us-run.firstUs>run.windowUs*2||ts-run.ts>1;
       // A visible skipped level during a busy burst is a separate candidate.
       const skip=adaptive&&density>=25&&step>1&&resting?.has(run.ext+dir);
       if(t.breakBefore||run.dir!==dir||run.clock!==clock||timeBreak||step<0||skip)finishRun(ts);
     }
     if(!run)run={ts,dir,from:key,ext:key,qty:0,levels:1,firstQty:0,restingBefore:resting?.get(key),
-      clock,firstUs:us,lastUs:us,lastMs:ts,windowUs,skipped:false};
+      clock,firstUs:us,lastUs:us,lastMs:ts,windowUs,skipped:false,proof:vouch(resting,key,dir),extQty:0,
+      stepUs:Infinity,left:false};
     if(key===run.from)run.firstQty+=qty;
-    if(run.ext!==key){run.skipped ||= Math.abs(run.ext-key)>1;run.ext=key;run.levels++}
-    run.qty+=qty;run.lastUs=us;run.lastMs=ts;
+    if(run.ext!==key){
+      // A sweep clears every visible price it passes. A price without a visible row is unknown and does not object.
+      if(run.proof)for(const [k,q] of run.proof){
+        if((k-run.ext)*dir>=0&&(key-k)*dir>0&&q>(k===run.ext?run.extQty:0)){run.proof=undefined;break}
+      }
+      if(adaptive){
+        const stepUs=us-run.lastUs;
+        run.stepUs=Math.min(run.stepUs,stepUs);
+        // Whole milliseconds may come from a coarse clock, so they say nothing about the source.
+        if(clock==='source'&&us%1000){if(stepUs)split++;else joint++}
+        // The tally already holds the earlier prints of this run.
+        if(whole&&resting)for(const [k,q] of resting){
+          if((k-run.ext)*dir>=0&&(key-k)*dir>0&&q>(spent[dir].get(k)??0)){run.left=true;break}
+        }
+      }
+      run.skipped ||= Math.abs(run.ext-key)>1;run.ext=key;run.levels++;run.extQty=0;
+    }
+    run.qty+=qty;run.extQty+=qty;run.lastUs=us;run.lastMs=ts;
   }
   function applyTrade(t:MbpPrint){
     const {ts,key,qty,dir,gap}=t;
@@ -199,7 +257,14 @@ const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,pr
       if(b&&(ts-b.last>GAP||ts-b.start>BURST))closeBurst(b,Math.min(b.last+GAP,b.start+BURST)+1);
     }
     roll(ts);
+    if(t.breakBefore){
+      whole=false;
+      if(refined)for(const d of both)levels[d].clear();
+    }
     if(nq&&Number.isFinite(spanHi))groupNq(t);
+    // Bound the tally by the visible book, even if the depth stream falls silent.
+    if(adaptive&&whole&&book&&ts-book.ts<=250&&(dir>0?book.A:book.B).has(key))
+      spent[dir].set(key,(spent[dir].get(key)??0)+qty);
     for(const d of both){
       const c=chains[d];
       if(!c)continue;
@@ -297,7 +362,7 @@ const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,pr
   // Without a recent snapshot that shows the price there is no baseline, so nothing is tracked.
   function touch(ts:number,key:number,qty:number,dir:Direction){
     const map=levels[dir];
-    if(!book||ts-book.ts>STALE){if(map.size)map.clear();return}
+    if(!book||ts-book.ts>(refined?REACT:STALE)){if(map.size)map.clear();return}
     if(key!==touched[dir]){
       touched[dir]=key;
       // A trade beyond a level means that level was used up.
@@ -318,9 +383,10 @@ const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,pr
 
   function applyDepth(next:MbpBook){
     if(run&&next.ts>run.lastMs+(run.clock==='ms'?0:1))finishRun(next.ts);
-    const stale=!!book&&next.ts-book.ts>STALE;
-    book=next;
+    const stale=!!book&&next.ts-book.ts>(refined?REACT:STALE);
+    book=next;whole=true;
     for(const dir of both){
+      spent[dir].clear();
       const map=levels[dir];
       if(stale){map.clear();continue}
       if(!map.size)continue;
@@ -333,7 +399,23 @@ const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,pr
         const need=ready?Math.max(least(key),sizeHi,volume*.03):Infinity;
         // displayed change = added - cancelled - traded, so this is the net size added since the last snapshot.
         const added=q-v.q+v.pending;
-        if(next.ts-v.last<=REACT){
+        let rebound=false;
+        if(refined){
+          // A drop can be a cancellation. Credit only the portion backed by fills,
+          // then require a separate visible rebound. One drop funds at most one round.
+          if(next.ts-v.last>REACT){map.delete(key);continue}
+          const drop=Math.min(v.pending,Math.max(0,v.q-q));
+          if(drop>0){
+            if(!v.debt)v.back=next.ts;
+            v.debt+=drop;
+          }else if(q>v.q&&v.debt){
+            if(next.ts-v.back<=REACT){
+              v.net+=Math.min(q-v.q,v.debt);v.rounds++;rebound=true;
+            }
+            v.debt=v.back=0;
+          }
+          if(v.debt&&next.ts-v.back>REACT)v.debt=v.back=0;
+        }else if(next.ts-v.last<=REACT){
           v.net+=added;v.debt+=v.pending;v.back+=added;
           if(v.debt>=need/10&&v.back>=v.debt/2){v.rounds++;v.debt=v.back=0}
         }else{
@@ -349,14 +431,20 @@ const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,pr
         v.zero=0;
         // Two separate refills can suffice when turnover is large and most
         // of it is replaced. Split prints in the same millisecond count once.
-        if(!ready||v.times<3||v.prints<5||next.ts-v.last>REACT||v.traded<Math.max(need,v.peak*2))continue;
-        if(v.rounds<2||v.net<v.traded*(v.rounds>=3?.5:.7))continue;
+        if(refined){
+          // The visible peak is local to this level, independent of per-minute market volume.
+          if(!rebound||!ready||v.times<2||v.rounds<2||v.net<2||v.traded<Math.max(v.peak+5,v.peak*2))continue;
+        }else{
+          if(!ready||v.times<3||v.prints<5||next.ts-v.last>REACT||v.traded<Math.max(need,v.peak*2))continue;
+          if(v.rounds<2||v.net<v.traded*(v.rounds>=3?.5:.7))continue;
+        }
         // Price crossings invalidate evidence, but must not cancel a mute.
         for(const [k,until] of muted[dir])if(until<=next.ts)muted[dir].delete(k);
         muted[dir].set(key,next.ts+MUTE);map.delete(key);
         emit('iceberg',next.ts,key,dir,{start:v.start,end:v.last,qty:v.traded,resting:dir>0?'ask':'bid',refills:v.rounds,
           refilled:v.net,peak:v.peak,shown:q,
-          evidence:px(key)+' 在 '+((next.ts-v.start)/1000).toFixed(1)+' 秒內被主動'+(dir>0?'買':'賣')+'盤成交 '+v.prints+' 次，共 '+amount(v.traded)+
+          evidence:refined?px(key)+' 成交 '+v.traded+' 口，顯示量最多 '+v.peak+' 口，見 '+v.rounds+' 次減量後回補，與成交對應的回補量約 '+v.net+' 口。可能是多人補單。':
+            px(key)+' 在 '+((next.ts-v.start)/1000).toFixed(1)+' 秒內被主動'+(dir>0?'買':'賣')+'盤成交 '+v.prints+' 次，共 '+amount(v.traded)+
             '，為最大顯示掛量 '+amount(v.peak)+' 的 '+times(v.traded/v.peak)+'。深度快照見 '+v.rounds+' 次補量，淨回補約 '+amount(v.net)+
             '，仍掛 '+amount(q)+'。可能是冰山，也可能是多人補單，僅屬推估。'});
       }
@@ -381,6 +469,14 @@ const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,pr
   }
 
   reset();
+  // The local ATAS audit can reuse two anonymous distributions. All books,
+  // tape, time grouping, pending events and the reference window start empty.
+  if(calibration){
+    const prior=calibration.seed;
+    if(prior){sizes=spread(prior.sizes);spans=spread(prior.spans);seen=prior.seen}
+    delete calibration.seed;
+    calibration.snapshot=()=>({sizes:sizes.snapshot(),spans:spans.snapshot(),seen});
+  }
   return {
     trade({ts,price,qty,side,id,breakBefore,sourceUs,receiveUs}){
       if(!Number.isFinite(ts)||!(price>0)||!(qty>0)||!Number.isFinite(price*qty)||side!=='buy'&&side!=='sell')return;
@@ -398,7 +494,7 @@ const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,pr
       drain();
     },
     depth({ts,bids,asks}){
-      if(!Number.isFinite(ts)||ts<lastDepth)return;
+      if(!Number.isFinite(ts)||ts<lastDepth||refined&&ts===lastDepth)return;
       const next:MbpBook={ts,B:new Map(),A:new Map(),bestB:-Infinity,bestA:Infinity,endB:Infinity,endA:-Infinity};
       for(const [p,q] of bids){
         const key=Math.round(p/tick);
@@ -418,9 +514,11 @@ const MbpSignals={create(symbol:string,tick:number,onReady?:(ts:number)=>void,pr
       drain();
     },
     // A depth resync discards pending refills, but preserves the independent tape.
-    resetDepth(){
-      lastDepth=-Infinity;book=null;books=[];
-      for(const d of both){levels[d].clear();touched[d]=NaN}
+    resetDepth(interrupted=false){
+      // The audit keeps distribution estimates only. Never bridge two observation windows.
+      if(interrupted){prints=[];cut()}
+      lastDepth=-Infinity;book=null;books=[];whole=false;
+      for(const d of both){levels[d].clear();touched[d]=NaN;spent[d].clear()}
       drain();
     },
     reset,

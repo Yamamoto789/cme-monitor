@@ -5,4 +5,4 @@ tools="$(cd .. && pwd)/.local-data/rust-tools"
 if [ -x "$tools/cargo/bin/cargo" ]; then
     export CARGO_HOME="$tools/cargo" RUSTUP_HOME="$tools/rustup" PATH="$tools/cargo/bin:$PATH"
 fi
-exec cargo "$@"
+exec sh "../cargo-local.sh" "$@"

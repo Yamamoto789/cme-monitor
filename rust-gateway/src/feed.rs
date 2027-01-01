@@ -98,6 +98,11 @@ pub struct Market {
     symbol: String,
     pub(crate) status: &'static str,
     pub(crate) seen: f64,
+    // Capture time of the same-chart depth used for the public ladder (CME3).
+    pub(crate) chart_ms: Option<i64>,
+    // MBO source time and the independent DOM callback. Capture time alone can be fresh
+    // while the platform is draining an old queue.
+    pub(crate) chart_sources: Option<[i64; 2]>,
 }
 impl Market {
     pub(crate) fn new(symbol: String, limit: usize) -> Self {
@@ -108,6 +113,8 @@ impl Market {
             symbol,
             status: "訂閱中",
             seen: 0.,
+            chart_ms: None,
+            chart_sources: None,
         }
     }
     pub fn pending(&self) -> usize {
@@ -116,6 +123,8 @@ impl Market {
 
     pub fn deferred_view(&self, cursor: u64) -> impl FnOnce() -> Value + 'static {
         let (symbol, status, seen) = (self.symbol.clone(), self.status, self.seen);
+        let chart_ms = self.chart_ms;
+        let chart_sources = self.chart_sources;
         let totals = self.book.totals();
         let evicted = self.book.evicted();
         let mut v = self.book.view(cursor);
@@ -138,6 +147,13 @@ impl Market {
         move || {
             let mut d = json!({"evicted":evicted,"totals":totals,"symbol":symbol,"status":status,"seen":seen,"rows":v.rows,"ticks":v.ticks,
         "cursor":v.cursor,"gaps":v.gaps,"image":v.image,"bbo":v.bbo,"pairs":v.pairs,"events":v.events,"signals":v.signals});
+            if let Some(ms) = chart_ms {
+                d["chartMs"] = json!(ms);
+                if let Some([order, depth]) = chart_sources {
+                    d["orderMs"] = json!(order);
+                    d["depthMs"] = json!(depth);
+                }
+            }
             if let Some(mbo) = mbo {
                 d["mbo"] = mbo;
                 if !clocks.is_empty()

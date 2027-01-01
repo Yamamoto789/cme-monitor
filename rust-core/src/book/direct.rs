@@ -6,8 +6,14 @@ use super::*;
 pub struct Direct {
     prices: HashMap<u64, Price>,
     mixed: HashSet<Price>,
+    // The initial rows are complete before the two sides necessarily agree.
+    // Allow subsequent absolute changes without claiming a publishable image.
+    deltas: bool,
 }
 impl Direct {
+    pub fn begin_deltas(&mut self) {
+        self.deltas = true;
+    }
     pub fn resting(&self, book: &Book, id: u64) -> Option<(Price, char, i64, Option<u64>)> {
         let p = *self.prices.get(&id)?;
         let o = book.levels.get(&p)?.orders.get(&id.to_string())?;
@@ -96,7 +102,7 @@ impl Direct {
             self.mixed.insert(p);
         }
         let prior = level.orders.get(&key).map_or(0, |o| o.qty);
-        if !book.image || old.is_some_and(|v| v != p) {
+        if (!book.image && !self.deltas) || old.is_some_and(|v| v != p) {
             if prior != 0 {
                 return false;
             }
@@ -126,24 +132,49 @@ impl Direct {
             }
         }
         depth.1 += qty - prior;
-        if book.image && qty > prior && !self.mixed.contains(&p) {
+        if book.image && book.chart_depth.is_none() && qty > prior && !self.mixed.contains(&p) {
             book.peaks.push((p, side, depth.1));
         }
         self.prices.insert(id, p);
         true
     }
+    // A single atomic, independently observed, two-sided DOM. Preserve raw IDs,
+    // even at inconsistent prices. Book::rows checks side AND quantity before
+    // exposing any queue. A correction must not look like an execution/cancel.
+    pub fn chart_snapshot(&self, book: &mut Book, rows: &[(Price, char, i64)]) -> bool {
+        let mut depth = Depth::new();
+        let (mut bid, mut ask) = (0, i64::MAX);
+        for &(p, side, q) in rows {
+            if !(1..40_000_000).contains(&p)
+                || !(1..=100_000_000).contains(&q)
+                || depth.insert(p, (side, q)).is_some()
+            {
+                return false;
+            }
+            match side {
+                'B' => bid = bid.max(p),
+                'A' => ask = ask.min(p),
+                _ => return false,
+            }
+        }
+        if bid == 0 || ask == i64::MAX || bid >= ask {
+            return false;
+        }
+        book.chart_depth = Some(depth);
+        true
+    }
     pub fn finish(&self, book: &mut Book, now: f64) -> bool {
-        let bid = book
-            .depth
+        let depth = book.chart_depth.as_ref().unwrap_or(&book.depth);
+        let bid = depth
             .iter()
             .rev()
             .find(|(_, v)| v.0 == 'B')
             .map(|(&p, _)| p);
-        let ask = book.depth.iter().find(|(_, v)| v.0 == 'A').map(|(&p, _)| p);
+        let ask = depth.iter().find(|(_, v)| v.0 == 'A').map(|(&p, _)| p);
         let (Some(b), Some(a)) = (bid, ask) else {
             return false;
         };
-        if b >= a || !self.mixed.is_empty() {
+        if b >= a || (book.chart_depth.is_none() && !self.mixed.is_empty()) {
             return false;
         }
         book.quote('B', b);
@@ -157,6 +188,49 @@ impl Direct {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn chart_dom_is_atomic_and_does_not_rewrite_conflicting_orders() {
+        let mut b = Book::default();
+        let mut d = Direct::default();
+        for (id, p, s, q) in [
+            (1, 400, 'B', 2),
+            (2, 401, 'A', 3),
+            (3, 439, 'B', 1),
+            (4, 401, 'B', 1),
+        ] {
+            assert!(d.apply(&mut b, id, Some((p, s, q, Some(id))), 1.));
+        }
+        assert!(!d.finish(&mut b, 1.));
+        let dom = [(400, 'B', 2), (401, 'A', 3), (402, 'A', 4)];
+        assert!(d.chart_snapshot(&mut b, &dom));
+        assert!(d.finish(&mut b, 1.));
+        assert_eq!(d.len(), 4);
+        assert_eq!(
+            b.rows(),
+            vec![
+                (402, 'A', 4, None, None),
+                (401, 'A', 3, None, None),
+                (400, 'B', 2, Some(1), Some(vec![2]))
+            ]
+        );
+        assert!(d.resting(&b, 3).is_some());
+        for bad in [
+            &dom[..1],
+            &[(400, 'B', 1), (400, 'A', 1)],
+            &[(400, 'A', 1), (401, 'B', 1)],
+            &[(400, 'B', 1), (401, 'A', 0)],
+        ] {
+            assert!(!d.chart_snapshot(&mut b, bad));
+            assert_eq!(b.rows().len(), 3);
+        }
+        assert!(d.apply(&mut b, 4, None, 1.1));
+        assert!(d.finish(&mut b, 1.1));
+        assert_eq!(b.rows()[1].3, Some(1));
+        assert!(d.chart_snapshot(&mut b, &[(400, 'B', 1), (401, 'A', 3)]));
+        assert_eq!(b.rows()[1].3, None);
+        assert!(b.view(0).events.is_empty());
+    }
+
     #[test]
     fn image_has_no_flow_and_updates_use_passive_id() {
         let mut b = Book::default();

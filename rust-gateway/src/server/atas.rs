@@ -1,4 +1,4 @@
-//! Single-chart, local-only ATAS X input. CME2 = 8 ASCII symbol bytes,
+//! Single-chart, local-only ATAS X input. CME2/CME3 + 8 ASCII symbol bytes,
 //! then little-endian (sequence, row count, rows of six i64s) per batch.
 use super::*;
 use crate::{feed::Market, mbo::Print, INVALID};
@@ -60,7 +60,7 @@ impl Bridge {
         loop {
             let connected = async {
                 let (mut socket, _) = self.listener.accept().await.map_err(|_| "通道中斷")?;
-                let active = stream_chart(&a, &mut socket, &symbol);
+                let active = stream_chart(&a, &mut socket, &symbol, now);
                 tokio::pin!(active);
                 loop {
                     tokio::select! {
@@ -101,6 +101,8 @@ async fn batch(socket: &mut UnixStream, seq: u64, buf: &mut Vec<u8>) -> Result<(
 
 #[derive(Default)]
 struct Input {
+    chart: bool,
+    last_depth_event: i64,
     ids: Direct,
     orders: u64,
     trades: u64,
@@ -108,14 +110,78 @@ struct Input {
     last_source: i64,
     overlap: bool,
     crossed_since: Option<f64>,
+    // The chart image is too old to show. The numbered order and trade stream still is not.
+    late: bool,
+    lates: u64,
 }
 impl Input {
+    // Nothing about the book may be published as current.
+    fn hidden(&self) -> bool {
+        self.late || self.crossed_since.is_some()
+    }
     fn apply(&mut self, m: &mut Market, buf: &[u8], snapshot: bool, at: f64) -> Result<()> {
-        let (rows, remainder) = buf.as_chunks::<48>();
+        if self.crossed_since.is_some_and(|since| at - since >= 0.5) {
+            return Err(INCOMPLETE);
+        }
+        let (mut rows, remainder) = buf.as_chunks::<48>();
         if !remainder.is_empty() {
             return Err(INVALID);
         }
         let now_ms = (at * 1000.) as i64;
+        // CME3 prefixes the image and periodic batches with a separate DOM
+        // snapshot from this indicator instance. Never infer a missing side
+        // from order age, and never silently fall back to a crossed ledger.
+        if self.chart {
+            if let Some(h) = rows.first().filter(|h| word(&h[..]) == 23) {
+                let n = word(&h[8..]);
+                let event = word(&h[32..]);
+                let captured = word(&h[40..]);
+                if !(2..=400).contains(&n)
+                    || n as usize >= rows.len()
+                    || word(&h[16..]) != 0
+                    || word(&h[24..]) != 0
+                    || event <= 0
+                    || event > captured
+                    || event < self.last_depth_event
+                    || captured > now_ms + 250
+                    || m.chart_ms.is_some_and(|old| captured < old)
+                {
+                    return Err(DOM_LOST);
+                }
+                let mut depth = Vec::with_capacity(n as usize);
+                let mut bids = 0;
+                for r in &rows[1..=n as usize] {
+                    let side = match word(r) {
+                        21 => {
+                            bids += 1;
+                            'B'
+                        }
+                        22 => 'A',
+                        _ => return Err(INVALID),
+                    };
+                    if word(&r[8..]) != 0 || word(&r[32..]) != 0 || word(&r[40..]) != 0 {
+                        return Err(INVALID);
+                    }
+                    depth.push((word(&r[16..]), side, word(&r[24..])));
+                }
+                if bids > 200 || n - bids > 200 || !self.ids.chart_snapshot(&mut m.book, &depth) {
+                    return Err(DOM_LOST);
+                }
+                self.last_depth_event = event;
+                m.chart_ms = Some(captured);
+                rows = &rows[1 + n as usize..];
+            }
+            // A late image alone leaves no gap in the numbered batches. Hide the book until a
+            // fresh one arrives, for a bounded time. A new session must start with a fresh one.
+            let age = m.chart_ms.map_or(i64::MAX, |ts| now_ms - ts);
+            let limit = if snapshot { DOM_FRESH } else { DOM_GRACE };
+            if age >= limit || snapshot && rows.is_empty() {
+                return Err(DOM_LOST);
+            }
+            let late = age >= DOM_FRESH;
+            self.lates += u64::from(late && !self.late);
+            self.late = late;
+        }
         let tracker = m.mbo.get_or_insert_with(Default::default);
         let live = !snapshot && !self.overlap;
         let mut clock = None;
@@ -242,6 +308,10 @@ impl Input {
         if clock.is_some() {
             return Err(INVALID);
         }
+        if self.chart {
+            m.chart_sources = Some([self.last_source, self.last_depth_event]);
+            m.seen = self.last_source.min(self.last_depth_event) as f64 / 1000.;
+        }
         if self.overlap {
             self.ids.baseline(&mut m.book);
         }
@@ -249,40 +319,83 @@ impl Input {
         self.overlap = snapshot;
         if self.ids.finish(&mut m.book, at) {
             self.crossed_since = None;
-        } else if snapshot || at - *self.crossed_since.get_or_insert(at) >= 0.5 {
-            return Err("買賣簿不完整 · 重新同步");
+        } else {
+            self.crossed_since.get_or_insert(at);
+            if snapshot {
+                self.ids.begin_deltas();
+            }
         }
         Ok(())
     }
 }
-async fn stream_chart(a: &App, socket: &mut UnixStream, symbol: &str) -> Result<()> {
+// macOS monotonic timers may pause while asleep. Check elapsed wall time
+// independently before accepting even a fully buffered batch from an old socket.
+fn continuous(previous: f64, current: f64) -> bool {
+    (0.0..3.0).contains(&(current - previous))
+}
+const CLOCK_GAP: &str = "系統時間中斷 · 等待新快照";
+const INCOMPLETE: &str = "買賣簿不完整 · 重新同步";
+const DOM_LOST: &str = "圖表買賣簿失效 · 重新同步";
+// Milliseconds since the chart depth was captured.
+const DOM_FRESH: i64 = 500;
+const DOM_GRACE: i64 = 3000;
+async fn stream_chart(
+    a: &App,
+    socket: &mut UnixStream,
+    symbol: &str,
+    mut wall: impl FnMut() -> f64,
+) -> Result<()> {
+    let mut previous = wall();
     let mut hdr = [0; 12];
     time::timeout(Duration::from_secs(3), socket.read_exact(&mut hdr))
         .await
         .map_err(|_| LOST)?
         .map_err(|_| LOST)?;
-    if hdr != format!("CME2{symbol:<8}").as_bytes() {
+    let chart = hdr == format!("CME3{symbol:<8}").as_bytes();
+    if !chart && hdr != format!("CME2{symbol:<8}").as_bytes() {
         return Err("合約不符 · 請核對 ATAS X 圖表");
     }
-    let mut input = Input::default();
+    let mut input = Input {
+        chart,
+        ..Input::default()
+    };
+    // Do not publish any part of an initial crossed image, including its
+    // overlap prints. Give queued absolute updates one settling interval.
+    let mut staging = Some(Market::new(symbol.to_owned(), 0));
     let mut buf = vec![];
     let mut fresh = Instant::now();
     let mut report = fresh;
     for seq in 0.. {
-        time::timeout(Duration::from_secs(3), batch(socket, seq, &mut buf))
-            .await
-            .map_err(|_| "指標心跳逾時 · 等待新快照")??;
+        let settling = input
+            .crossed_since
+            .map(|since| Duration::from_secs_f64((0.5 - (previous - since)).clamp(0., 0.5)));
+        time::timeout(
+            settling.unwrap_or(Duration::from_secs(3)),
+            batch(socket, seq, &mut buf),
+        )
+        .await
+        .map_err(|_| {
+            if settling.is_some() {
+                INCOMPLETE
+            } else {
+                "指標心跳逾時 · 等待新快照"
+            }
+        })??;
         let start = Instant::now();
-        let at = now();
+        let at = wall();
+        if !continuous(previous, at) {
+            return Err(CLOCK_GAP);
+        }
+        previous = at;
         let mut s = a.session.lock().unwrap();
         let acquired = Instant::now();
         if seq == 0 {
-            s.clear("ATAS X 已連線");
-            s.feed
-                .0
-                .insert(symbol.to_owned(), Market::new(symbol.to_owned(), 0));
+            s.clear(crate::feed::SETTLING);
         }
-        let m = s.feed.0.get_mut(symbol).ok_or(INVALID)?;
+        let m = staging
+            .as_mut()
+            .or_else(|| s.feed.0.get_mut(symbol))
+            .ok_or(INVALID)?;
         let prior = input.last_source;
         if let Err(e) = input.apply(m, &buf, seq == 0, at) {
             eprintln!("{e}");
@@ -298,7 +411,7 @@ async fn stream_chart(a: &App, socket: &mut UnixStream, symbol: &str) -> Result<
             return Err(STALE);
         }
         let lag = at - m.seen;
-        m.status = if input.crossed_since.is_some() {
+        m.status = if input.hidden() {
             crate::feed::SETTLING
         } else if m.seen == 0. {
             "快照 · 等待增量"
@@ -307,19 +420,30 @@ async fn stream_chart(a: &App, socket: &mut UnixStream, symbol: &str) -> Result<
         } else {
             "逐筆更新"
         };
-        if seq == 0 {
+        if staging.is_some() && input.crossed_since.is_some() {
+            input.overlap = true;
+            continue;
+        }
+        if let Some(ready) = staging.take() {
+            s.status = if chart {
+                "ATAS X · 同圖深度核對"
+            } else {
+                "ATAS X 已連線"
+            };
+            s.feed.0.insert(symbol.to_owned(), ready);
             println!(
                 "{symbol} · 快照 {} 筆委託 · {} 筆有順位",
                 input.ids.len(),
                 input.priorities
             );
         } else if report.elapsed() >= Duration::from_secs(10) {
+            let m = s.feed.0.get(symbol).ok_or(INVALID)?;
             let view = m.book.view(u64::MAX);
             if let Some(x) = m.mbo.as_ref() {
                 println!("主動 ID {}/{} · 分類訂閱 {} · ATAS 標註 {} · 原生回報與事件數（冰山/掃單/停損） {:?} / {:?}",x.active,x.prints,x.provider,x.annotated,x.flagged,x.counts());
             }
-            println!("{symbol} · 累計增量 {} · 成交 {} · 配對 {} · 在簿 {} 筆 / {} 價 · 最新來源距今 {:.0} ms · 畫面回覆 {} 次",
-                input.orders,input.trades,view.pairs,input.ids.len(),view.rows.len(),lag*1000.,s.stats.atas_acks);
+            println!("{symbol} · 累計增量 {} · 成交 {} · 配對 {} · 在簿 {} 筆 / {} 價 · 深度延遲 {} 次 · 最新來源距今 {:.0} ms · 畫面回覆 {} 次",
+                input.orders,input.trades,view.pairs,input.ids.len(),view.rows.len(),input.lates,lag*1000.,s.stats.atas_acks);
             report = start;
         }
         s.stats.timed(start, acquired);
@@ -333,6 +457,14 @@ mod tests {
     use clap::Parser;
     use tokio::io::AsyncWriteExt;
 
+    #[test]
+    fn reject_buffered_batches_across_sleep_or_clock_reset() {
+        assert!(continuous(100., 102.999));
+        assert!(!continuous(100., 103.));
+        assert!(!continuous(100., 3700.));
+        assert!(!continuous(100., 99.));
+    }
+
     fn rows(data: &[[i64; 6]]) -> Vec<u8> {
         data.iter()
             .flatten()
@@ -343,6 +475,129 @@ mod tests {
         [1, 999999991, 400, 3, 1, 900],
         [2, 999999992, 401, 2, 2, 900],
     ];
+
+    const DOM: [[i64; 6]; 3] = [
+        [23, 2, 0, 0, 990, 1000],
+        [21, 0, 400, 3, 0, 0],
+        [22, 0, 401, 2, 0, 0],
+    ];
+    #[test]
+    fn cme3_keeps_the_tape_when_the_order_cache_crosses_the_chart() {
+        let mut m = Market::new("NQH7".into(), 0);
+        let mut input = Input {
+            chart: true,
+            ..Default::default()
+        };
+        let mut image = DOM.to_vec();
+        image.extend(IMAGE);
+        image.push([1, 123, 440, 1, 4, 5]);
+        image.push([2, 124, 400, 1, 5, 3]);
+        input.apply(&mut m, &rows(&image), true, 1.).unwrap();
+        assert!(input.crossed_since.is_none());
+        assert_eq!(m.seen, 0.);
+        let view = m.view(0);
+        assert_eq!(
+            view["rows"],
+            json!([[401, "A", 2, 1, [2]], [400, "B", 3, null, null]])
+        );
+        assert_eq!(view["bbo"], json!({"B":400,"A":401}));
+        assert_eq!(view["chartMs"], 1000);
+        assert_eq!(view["orderMs"], 0);
+        assert_eq!(view["depthMs"], 990);
+        input
+            .apply(&mut m, &rows(&[[0, 124, 0, 0, 0, 1010]]), false, 1.01)
+            .unwrap();
+        assert_eq!(m.seen, 0.99);
+        assert_eq!(m.view(0)["rows"][1][3], 1);
+        input
+            .apply(&mut m, &rows(&[[3, 991, 401, 3, 78, 1020]]), false, 1.02)
+            .unwrap();
+        let mut next = DOM;
+        next[0] = [23, 2, 0, 0, 1090, 1100];
+        next[2][3] = 5;
+        input.apply(&mut m, &rows(&next), false, 1.1).unwrap();
+        let v = m.view(0);
+        assert_eq!(v["cursor"], 1);
+        assert_eq!(v["mbo"]["active"], 1);
+        assert_eq!(v["rows"][0], json!([401, "A", 5, null, null]));
+        assert_eq!(m.seen, 1.01);
+        assert_eq!(v["orderMs"], 1010);
+        assert_eq!(v["depthMs"], 1090);
+    }
+    #[test]
+    fn late_chart_depth_is_bounded_and_never_starts_a_session() {
+        let start = || {
+            let mut m = Market::new("NQH7".into(), 0);
+            let mut i = Input {
+                chart: true,
+                ..Default::default()
+            };
+            let mut image = DOM.to_vec();
+            image.extend(IMAGE);
+            i.apply(&mut m, &rows(&image), true, 1.).unwrap();
+            (m, i)
+        };
+        let (mut m, mut i) = start();
+        i.apply(&mut m, &[], false, 1.499).unwrap();
+        assert!(!i.hidden());
+        let print = [3, 991, 401, 1, 78, 1500];
+        i.apply(&mut m, &rows(&[print]), false, 1.5).unwrap();
+        assert!(i.hidden());
+        assert_eq!(m.view(0)["cursor"], 1);
+        i.apply(&mut m, &[], false, 3.999).unwrap();
+        assert_eq!(i.lates, 1);
+        assert_eq!(i.apply(&mut m, &[], false, 4.), Err(DOM_LOST));
+        // An image that was already old on arrival keeps its own capture time.
+        let (mut m, mut i) = start();
+        let mut old = DOM;
+        old[0] = [23, 2, 0, 0, 1090, 1100];
+        i.apply(&mut m, &rows(&old), false, 1.6).unwrap();
+        assert!(i.hidden());
+        assert_eq!(m.chart_ms, Some(1100));
+        old[0] = [23, 2, 0, 0, 1590, 1600];
+        i.apply(&mut m, &rows(&old), false, 1.61).unwrap();
+        assert!(!i.hidden());
+        // Order and capture clocks that run backwards are not lateness.
+        for clocks in [[1589, 1610], [1590, 1599]] {
+            let (mut m, mut i) = start();
+            i.apply(&mut m, &rows(&old), false, 1.61).unwrap();
+            let mut bad = old;
+            bad[0][4..].copy_from_slice(&clocks);
+            assert_eq!(i.apply(&mut m, &rows(&bad), false, 1.62), Err(DOM_LOST));
+        }
+        let mut image = DOM.to_vec();
+        image.extend(IMAGE);
+        let mut i = Input {
+            chart: true,
+            ..Default::default()
+        };
+        let mut m = Market::new("NQH7".into(), 0);
+        assert_eq!(i.apply(&mut m, &rows(&image), true, 1.5), Err(DOM_LOST));
+    }
+    #[test]
+    fn cme3_rejects_missing_truncated_or_invalid_dom() {
+        for (field, value) in [(1, 1), (1, 401), (4, 0), (4, 1100), (5, 2000), (5, 400)] {
+            let mut data = DOM.to_vec();
+            data[0][field] = value;
+            data.extend(IMAGE);
+            let mut i = Input {
+                chart: true,
+                ..Default::default()
+            };
+            assert!(i
+                .apply(&mut Market::new("NQH7".into(), 0), &rows(&data), true, 1.)
+                .is_err());
+        }
+        for data in [&IMAGE[..], &DOM[..2], &DOM[..]] {
+            let mut i = Input {
+                chart: true,
+                ..Default::default()
+            };
+            assert!(i
+                .apply(&mut Market::new("NQH7".into(), 0), &rows(data), true, 1.)
+                .is_err());
+        }
+    }
 
     #[test]
     fn first_batch_counts_prints_without_emitting_signals() {
@@ -464,6 +719,33 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_snapshot_accepts_only_timely_overlap_and_never_duplicate_ids() {
+        let mut m = Market::new("NQH7".into(), 0);
+        let mut i = Input::default();
+        let mut locked = IMAGE.to_vec();
+        locked.push([1, 97, 401, 5, 4, 900]);
+        i.apply(&mut m, &rows(&locked), true, 1.).unwrap();
+        assert!(i.crossed_since.is_some());
+        assert_eq!(m.view(0)["image"], false);
+        i.apply(&mut m, &rows(&[[1, 97, 401, 6, 4, 1010]]), false, 1.01)
+            .unwrap();
+        assert!(i.crossed_since.is_some());
+        i.apply(&mut m, &rows(&[[0, 97, 401, 0, 4, 1020]]), false, 1.02)
+            .unwrap();
+        assert!(i.crossed_since.is_none());
+        assert_eq!(m.view(0)["bbo"], json!({"B":400,"A":401}));
+        assert_eq!(m.view(0)["events"], json!([]));
+        let mut m = Market::new("NQH7".into(), 0);
+        let mut i = Input::default();
+        i.apply(&mut m, &rows(&IMAGE[..1]), true, 1.).unwrap();
+        assert!(i.apply(&mut m, &rows(&IMAGE[1..]), false, 1.5).is_err());
+        let mut m = Market::new("NQH7".into(), 0);
+        let mut i = Input::default();
+        assert!(i
+            .apply(&mut m, &rows(&[IMAGE[0], IMAGE[0]]), true, 1.)
+            .is_err());
+    }
+    #[test]
     fn temporary_cross_retains_trade_history_but_hides_quotes() {
         let mut m = Market::new("NQH7".into(), 0);
         let mut i = Input::default();
@@ -532,6 +814,166 @@ mod tests {
         })
         .await
         .unwrap()
+    }
+    #[tokio::test]
+    async fn cme3_socket_checks_depth_without_losing_order_updates() {
+        let args = Args::parse_from(["test", "atas", "--contract", "H7"]);
+        let (_listener, a) = create(args, String::new()).await.unwrap();
+        let (mut tx, mut rx) = UnixStream::pair().unwrap();
+        let client = a.clone();
+        let task =
+            tokio::spawn(async move { stream_chart(&client, &mut rx, "NQH7", || 1.02).await });
+        tx.write_all(b"CME3NQH7    ").await.unwrap();
+        let mut first = DOM.to_vec();
+        first.extend(IMAGE);
+        first.push([1, 77, 401, 1, 3, 5]);
+        send(&mut tx, 0, &first).await;
+        wait_for(&a, |s| s.feed.0.contains_key("NQH7")).await;
+        let before = a.session.lock().unwrap().feed.0["NQH7"].view(0);
+        assert_eq!(before["seen"], 0.);
+        assert_eq!(before["rows"][0][3], json!(null));
+        let mut update = DOM.to_vec();
+        update[0] = [23, 2, 0, 0, 1010, 1020];
+        update.push([0, 77, 0, 0, 0, 1011]);
+        send(&mut tx, 1, &update).await;
+        wait_for(&a, |s| s.feed.0["NQH7"].status == "逐筆更新").await;
+        let after = a.session.lock().unwrap().feed.0["NQH7"].view(0);
+        assert_eq!(after["rows"][0][3], 1);
+        assert_eq!(after["chartMs"], 1020);
+        assert_eq!(after["seen"], 1.01);
+        send(&mut tx, 2, &DOM).await;
+        assert_eq!(task.await.unwrap(), Err(DOM_LOST));
+        assert!(a.session.lock().unwrap().feed.0.is_empty());
+    }
+    #[tokio::test]
+    async fn late_depth_hides_the_book_without_a_new_epoch_or_a_hole_in_the_tape() {
+        use std::sync::atomic::{AtomicI64, Ordering::SeqCst};
+        let args = Args::parse_from(["test", "atas", "--contract", "H7"]);
+        let (_listener, a) = create(args, String::new()).await.unwrap();
+        let (mut tx, mut rx) = UnixStream::pair().unwrap();
+        let clock = Arc::new(AtomicI64::new(1000));
+        let (client, wall) = (a.clone(), clock.clone());
+        let task = tokio::spawn(async move {
+            stream_chart(&client, &mut rx, "NQH7", || {
+                wall.load(SeqCst) as f64 / 1000.
+            })
+            .await
+        });
+        tx.write_all(b"CME3NQH7    ").await.unwrap();
+        let mut image = DOM.to_vec();
+        image.extend(IMAGE);
+        send(&mut tx, 0, &image).await;
+        wait_for(&a, |s| s.feed.0.contains_key("NQH7")).await;
+        let dom = |ms: i64| [[23, 2, 0, 0, ms - 5, ms], DOM[1], DOM[2]];
+        let view = || a.session.lock().unwrap().feed.0["NQH7"].view(0);
+        let status = |want: &'static str, cursor: u64| {
+            move |s: &Session| {
+                let m = &s.feed.0["NQH7"];
+                m.status == want && m.view(0)["cursor"] == cursor
+            }
+        };
+        let mut live = dom(1100).to_vec();
+        live.push([2, 77, 402, 1, 3, 1099]);
+        live.push([3, 991, 401, 1, 78, 1100]);
+        clock.store(1100, SeqCst);
+        send(&mut tx, 1, &live).await;
+        wait_for(&a, status("逐筆更新", 1)).await;
+        let epoch = a.session.lock().unwrap().epoch;
+        // Orders and trades keep coming while the chart image is overdue, or arrives overdue.
+        clock.store(1650, SeqCst);
+        send(
+            &mut tx,
+            2,
+            &[[2, 78, 402, 1, 4, 1640], [3, 992, 401, 2, 79, 1650]],
+        )
+        .await;
+        wait_for(&a, status(crate::feed::SETTLING, 2)).await;
+        let v = view();
+        assert_eq!((&v["rows"], &v["bbo"]), (&json!([]), &json!({})));
+        assert_eq!((&v["image"], &v["chartMs"]), (&json!(false), &json!(1100)));
+        let mut overdue = dom(1200).to_vec();
+        overdue.push([4, 993, 400, 1, 80, 1750]);
+        clock.store(1750, SeqCst);
+        send(&mut tx, 3, &overdue).await;
+        wait_for(&a, status(crate::feed::SETTLING, 3)).await;
+        assert_eq!(view()["rows"], json!([]));
+        // The first fresh image shows the same session, with every print and order.
+        clock.store(1800, SeqCst);
+        send(&mut tx, 4, &dom(1795)).await;
+        wait_for(&a, status("逐筆更新", 3)).await;
+        let v = view();
+        assert_eq!(v["rows"].as_array().unwrap().len(), 2);
+        assert_eq!(v["ticks"].as_array().unwrap().len(), 3);
+        assert_eq!(v["orderMs"], 1640);
+        assert_eq!(a.session.lock().unwrap().epoch, epoch);
+        // Without one the session still ends.
+        clock.store(4700, SeqCst);
+        send(&mut tx, 5, &[]).await;
+        wait_for(&a, status(crate::feed::SETTLING, 3)).await;
+        clock.store(4795, SeqCst);
+        send(&mut tx, 6, &[]).await;
+        assert_eq!(task.await.unwrap(), Err(DOM_LOST));
+        let s = a.session.lock().unwrap();
+        assert!(s.feed.0.is_empty() && s.epoch > epoch);
+    }
+    #[tokio::test]
+    async fn startup_never_publishes_a_partial_book() {
+        let args = Args::parse_from(["test", "atas", "--contract", "H7"]);
+        let (_listener, a) = create(args, String::new()).await.unwrap();
+        let (mut tx, mut rx) = UnixStream::pair().unwrap();
+        let client = a.clone();
+        let task = tokio::spawn(async move { stream_chart(&client, &mut rx, "NQH7", || 1.).await });
+        tx.write_all(b"CME2NQH7    ").await.unwrap();
+        send(&mut tx, 0, &IMAGE[..1]).await;
+        wait_for(&a, |s| s.status == crate::feed::SETTLING).await;
+        assert!(a.session.lock().unwrap().feed.0.is_empty());
+        send(&mut tx, 1, &IMAGE[1..]).await;
+        wait_for(&a, |s| s.feed.0.contains_key("NQH7")).await;
+        let v = a.session.lock().unwrap().feed.0["NQH7"].view(0);
+        assert_eq!(v["bbo"], json!({"B":400,"A":401}));
+        assert_eq!(v["image"], true);
+        drop(tx);
+        assert_eq!(task.await.unwrap(), Err(LOST));
+    }
+    #[tokio::test]
+    async fn sleeping_socket_drops_old_batch_then_accepts_fresh_microseconds() {
+        let args = Args::parse_from(["test", "atas", "--contract", "H7"]);
+        let (_listener, a) = create(args, String::new()).await.unwrap();
+        let (mut tx, mut rx) = UnixStream::pair().unwrap();
+        tx.write_all(b"CME2NQH7    ").await.unwrap();
+        send(&mut tx, 0, &IMAGE).await;
+        send(&mut tx, 1, &[[3, 51, 401, 1, 88, 1020]]).await;
+        // No monotonic time elapses between reads, but wall time jumps an hour.
+        let mut times = [1., 1.01, 3601.02].into_iter();
+        let result = stream_chart(&a, &mut rx, "NQH7", || times.next().unwrap()).await;
+        assert_eq!(result, Err(CLOCK_GAP));
+        let epoch = {
+            let s = a.session.lock().unwrap();
+            assert_eq!(s.feed.0["NQH7"].view(0)["cursor"], 0);
+            s.epoch
+        };
+        let (mut tx, mut rx) = UnixStream::pair().unwrap();
+        tx.write_all(b"CME2NQH7    ").await.unwrap();
+        send(&mut tx, 0, &IMAGE).await;
+        send(
+            &mut tx,
+            1,
+            &[
+                [20, 3601020123, 3601020543, 0, 0, 3601020],
+                [3, 51, 401, 1, 88, 3601020],
+            ],
+        )
+        .await;
+        drop(tx);
+        assert_eq!(
+            stream_chart(&a, &mut rx, "NQH7", || 3601.03).await,
+            Err(LOST)
+        );
+        let s = a.session.lock().unwrap();
+        assert!(s.epoch > epoch);
+        let v = s.feed.0["NQH7"].view(0);
+        assert_eq!(v["cursor"], 1);
+        assert_eq!(v["clocks"], json!([[3601020123u64, 3601020543u64]]));
     }
     #[tokio::test]
     async fn contract_sequence_disconnect_and_clean_recovery() {
