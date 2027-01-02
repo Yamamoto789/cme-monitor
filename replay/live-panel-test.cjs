@@ -247,3 +247,20 @@ for(const id of ['pairRows','crossRows'])assert.deepEqual(grouped(id),['—','�
 assert.deepEqual(grouped('revisionRows'),['—','—','—','—']);
 mbpPanel.close();
 console.log('PASS skipped winners, retained losers, directional and scenario filters, no marks and no false improvement');
+ctx.createBtcRecovery=render=>require('./btc-recovery.cjs')(require('./sweep-engine.cjs').create,render);
+r.follow=r.connected=true;r.stopped=false;r.end=now;
+mbpPanel.open(r);
+function btcDepth(bid){
+  r.end=now;
+  const levels=(p,d)=>({seen:new Map(Array.from({length:10},(_,i)=>[(p+d*i)/10,{q:5000000}]))});
+  mbpPanel.depth(r,now,{B:levels(bid,-1),A:levels(bid+1,1)});
+}
+btcDepth(1000);
+now+=10;
+for(const p of [1001,1002,1003])mbpPanel.trade(r,{ms:now,exact:p/10,qty:2000000,side:'B',id:p});
+now+=90;btcDepth(1003);now+=500;btcDepth(1003);
+assert.match($('btcCall').textContent,/預測續漲/);
+assert.match($('btcFacts').textContent,/0.060 BTC/);
+mbpPanel.breakDepth();assert.equal($('btcRecoveryState').textContent,'等待同步');
+mbpPanel.close();assert($('btcRecovery').hidden);
+console.log('PASS BTC live panel adapter, fractional volume, stale reset and close');

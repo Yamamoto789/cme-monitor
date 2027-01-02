@@ -194,6 +194,12 @@ interface DeskElements {
   scenarioFilter:HTMLSelectElement;
   scenarioState:HTMLSpanElement;
   depthHealth:HTMLDivElement;
+  btcRecovery:HTMLDetailsElement;
+  btcRecoveryState:HTMLSpanElement;
+  btcCall:HTMLDivElement;
+  btcFacts:HTMLDivElement;
+  btcScores:HTMLDivElement;
+  btcSkipped:HTMLElement;
   scenarioList:HTMLDivElement;
   scenarioDetail:HTMLDivElement;
   forwardPanel:HTMLDetailsElement;

@@ -59,7 +59,7 @@ function zone(book,{dir,lo,hi}){
 }
 const validTrade=t=>!!t&&Number.isSafeInteger(t.price)&&Number.isSafeInteger(t.qty)&&t.qty>0&&(t.dir===1||t.dir===-1);
 
-function create(){
+function create({minQty=MIN_QTY,minDrain=MIN_DRAIN}={}){
   let run,ready,active,book,clock,count=0;
 
   function clear(){run=null;ready=[];active=[];book=null;clock=-Infinity}
@@ -83,7 +83,7 @@ function create(){
     while(legs[0].now<now-SPAN||legs[0].stamp<stamp-SPAN)legs.shift();
     let levels=1,qty=legs[0].qty;
     for(let i=1;i<legs.length;i++){qty+=legs[i].qty;if(legs[i].price!==legs[i-1].price)levels++}
-    if(levels<MIN_LEVELS||qty<MIN_QTY)return;
+    if(levels<MIN_LEVELS||qty<minQty)return;
     const from=legs[0].price;
     run.hit={dir:t.dir,sourceEnd:stamp,lo:Math.min(from,t.price),hi:Math.max(from,t.price),qty,now,book:legs[0].book};
     run.legs=[];
@@ -101,7 +101,7 @@ function create(){
   function report(e,ms,elapsed,cur,mid){
     let refill=null,speed=null,prediction=0,reason;
     const efficiency=e.reach>=1?(mid-e.mid)*e.dir/e.reach:null;
-    if(ms>0&&cur!==null&&e.before!==null&&e.before-e.low>=MIN_DRAIN){
+    if(ms>0&&cur!==null&&e.before!==null&&e.before-e.low>=minDrain){
       refill=(cur-e.low)/(e.before-e.low);
       speed=(cur-e.low)*1000/elapsed;
     }

@@ -586,6 +586,12 @@ button.depthKey:hover,button.depthKey:focus-visible{color:#eaf5ff}
 <option value="vacuum">流動性真空</option><option value="stopReversal">掃流動性後反轉</option></select>
 <span role="status" id="scenarioState"></span></div>
 <div id="depthHealth" hidden></div>
+<details id="btcRecovery" hidden open>
+<summary>掃單後的方向 <span id="btcRecoveryState"></span></summary>
+<div id="btcCall"></div><div id="btcFacts"></div>
+<div id="btcScores"></div><small id="btcSkipped"></small><br>
+<small>500 ms 觀察 · 同一批有方向的樣本比較到期中價。持平計入分母，未計成本。僅本頁累計。</small>
+</details>
 <div id="scenarioList"></div><div id="scenarioDetail" hidden></div>
 <details id="forwardPanel">
 <summary>前瞻驗證 <span id="forwardBrief"></span></summary>
@@ -1008,6 +1014,7 @@ const midnightSample=/* MIDNIGHT */;
 /* MBP-SIGNALS */
 /* LIVE-SCENARIOS */
 /* LIVE-FORWARD */
+/* BTC RECOVERY */
 /* LIVE-PANEL */
 /* MBP-PANEL */
 /* INLINE-DOM */

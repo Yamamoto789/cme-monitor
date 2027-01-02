@@ -343,3 +343,14 @@ body.unified #coreBar #ladderToggle[aria-pressed=true]{color:#67e6ca;background:
 #forwardKinds>div[data-sample=empty]{color:#94a8c1}
 #forwardKinds>div[data-sample=small] span:last-child{color:#ffda91}
 #forwardNote{margin-top:5px;color:#92abc7}
+#scenarioPanel #btcRecovery{margin:7px 0;padding:5px 8px;background:#101d2d;border:1px solid #293f57;border-radius:5px;font-variant-numeric:tabular-nums}
+#btcRecovery summary{color:#ddecff;font-weight:600}
+#btcRecoveryState{float:right;color:#86b9e5;font-weight:400}
+#btcCall{margin:6px 0 3px;color:#cedbea}
+#btcCall[data-move="1"]{color:#50dfb4}
+#btcCall[data-move="-1"]{color:#ff8191}
+#btcFacts{white-space:pre-line}
+#btcScores{display:grid;grid-template-columns:auto 1fr 1fr auto auto;gap:3px 8px;margin:7px 0;text-align:right;color:#d4e3f5}
+#btcScores span:nth-child(5n+1){text-align:left}
+#btcScores span:nth-child(-n+5){color:#94a8c1}
+#btcRecovery small{font-size:10px}

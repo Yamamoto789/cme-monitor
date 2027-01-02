@@ -31,3 +31,24 @@ assert.deepEqual(frames, JSON.parse(read('replay/fixtures/pulse.json')));
 assert.equal(frames.length, 147);
 assert(frames[0].ESH7 && frames[0].NQH7);
 console.log('PASS public chart, license and 147 synthetic replay frames');
+// Run the bundled browser factory with fractional BTC, one observation per sweep.
+const code=chart.slice(chart.indexOf('const createBtcRecovery='),chart.indexOf('const livePanel='));
+const create=new Script(code+'\n;createBtcRecovery').runInNewContext();
+let latest,stats;
+const study=create((e,s)=>{latest=e;stats=s});
+const side=(p,d)=>Array.from({length:10},(_,i)=>[p+i*d,.05]);
+const depth=(t,p)=>study.depth(t,t,side(p,-1),side(p+1,1));
+function sweep(t){
+  depth(t,400);
+  for(const p of [401,402,403])study.trade(t+10,t+10,p,.02,1);
+  depth(t+100,403);depth(t+600,403);
+  assert.equal(latest.prediction,1);assert.equal(latest.qty,.06);
+}
+sweep(1000);
+for(let t=2100;t<=301600;t+=500)depth(t,404);
+assert(stats.every(s=>s.n===1&&s.wins===1&&s.follow===1));
+sweep(302000);study.expire(303600);
+assert(stats.every(s=>s.excluded===1&&s.n===1));
+study.reset();assert(stats.every(s=>!s.n&&!s.excluded));
+assert(!chart.includes('/sweep-study'));
+console.log('PASS hosted BTC recovery, paired direction, 4 horizons, stale depth and reset');

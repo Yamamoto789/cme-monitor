@@ -2,6 +2,31 @@
 // Never mix a historical candle, a delayed MBO label or a replay cursor into the tape.
 type LivePair=[number,number];
 const livePanel=(()=>{
+  let recovery:ReturnType<typeof createBtcRecovery>|undefined;
+  function openRecovery(){
+    $('btcRecovery').hidden=false;
+    const pct=(n:number|null)=>n===null?'—':Math.round(100*n)+'%';
+    let cached='';
+    return createBtcRecovery((last,rows,active)=>{
+      const scores=rows.map(r=>[r.seconds+'s',r.n?r.wins+'/'+r.n:'—',r.n?r.follow+'/'+r.n:'—',r.pending.length,r.excluded].join('  ')).join('\n');
+      const key=[active,last?.now,scores,rows[0].skip].join('|');
+      if(cached===key)return;
+      cached=key;
+      $('btcRecoveryState').textContent=active?'BTCUSDT · MBP':'等待同步';
+      const call=$('btcCall');
+      call.dataset.move=String(last?.prediction||0);
+      call.textContent=last?new Date(last.now).toISOString().slice(11,19)+' UTC · '+last.reason:
+        active?'等待符合條件的掃單':'深度或成交中斷時暫停驗證';
+      $('btcFacts').textContent=last?(last.dir>0?'主買 ':'主賣 ')+last.qty.toFixed(3)+' BTC · '+(last.now-last.start)+' ms\n補回 '+
+        pct(last.refill)+' · '+(last.speed===null?'—':last.speed.toFixed(3))+' BTC/s · 推動 '+pct(last.efficiency):'100 ms 內至少 3 個價位、合計 0.05 BTC';
+      const grid=$('btcScores');
+      grid.replaceChildren();
+      for(const text of ['期限  補量  跟隨  待驗  排除',...scores.split('\n')]){
+        for(const field of text.split('  '))cell(grid,field);
+      }
+      $('btcSkipped').textContent='略過 '+rows[0].skip+' 筆 · 補量與跟隨均列同向筆數／已驗筆數';
+    });
+  }
   const labels:Record<LiveKind,string>={breakout:'有效突破',falseBreak:'假突破',defense:'守住關鍵位',
     continuation:'趨勢延續',reversal:'潛在反轉',vacuum:'流動性真空',stopReversal:'掃流動性後反轉'};
   const phase={forming:'形成中',confirmed:'條件成立',invalidated:'已失效'};
@@ -148,7 +173,7 @@ const livePanel=(()=>{
     }
   }
   function resetStats(){
-    forward.reset();comparison.reset();armedUntil=0;reset.textContent='歸零';updateStats(Date.now(),true);
+    recovery?.reset();forward.reset();comparison.reset();armedUntil=0;reset.textContent='歸零';updateStats(Date.now(),true);
   }
   function instrument(key:string){
     if(scope===key)return;
@@ -205,6 +230,7 @@ const livePanel=(()=>{
   }
   function clear(reason='等待連續成交與雙邊深度'){
     if(!engine)return;
+    recovery?.gap();
     const redraw=signals.length>0;
     if(activity||capture||tradeAt){engine.reset();forward.gap();comparison.gap();updateStats(Date.now(),true)}
     seen.clear();signals=[];hits=[];chosen='';activity=capture=observed=since=tradeAt=serial=0;
@@ -213,8 +239,10 @@ const livePanel=(()=>{
   function close(){
     clearInterval(timer);timer=undefined;
     clear();engine=undefined;root.hidden=true;
+    if(recovery){recovery=undefined;$('btcRecovery').hidden=true}
   }
   function expire(now:number){
+    recovery?.expire(now);
     disarm(now);
     if(r.continuous&&!r.follow)clear('回看中 · 暫停即時判讀');
     else if(capture&&(now<observed||now-activity>=1500||now-capture>=1500||tradeAt&&now-tradeAt>=3000))
@@ -222,6 +250,7 @@ const livePanel=(()=>{
   }
   function open(label:string,divisor:number,watch=true){
     close();source=label;scale=divisor;engine=LiveScenarios.create(scale===10?'btc':'cme');cache='';
+    if(scale===10&&typeof createBtcRecovery==='function')recovery=openRecovery();
     scope=label;resetStats();root.hidden=false;render();
     if(watch)timer=setInterval(()=>expire(Date.now()),250);
   }
@@ -232,6 +261,7 @@ const livePanel=(()=>{
       clear('成交中斷 · 等待重新同步');return;
     }
     serial=id;tradeAt=observed=now;
+    recovery?.trade(now,ts,p,q,dir);
     engine.trade(now,p,q,dir);
     forward.trade(now,p);
     comparison.trade(now,p);
@@ -256,6 +286,7 @@ const livePanel=(()=>{
     if(!engine||!valid(bids,1)||!valid(asks,-1)||bids[0][0]>=asks[0][0])return clear('委託簿同步中');
     if(!capture)since=now;
     activity=observed=now;capture=ts;
+    recovery?.depth(now,ts,bids,asks);
     for(const m of workspace.notes?.items??[]){
       if(m.kind==='line')levels.push({price:Math.round(m.p1*(scale===10?10:1)),name:'水平線'});
     }

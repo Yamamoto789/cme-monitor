@@ -32,7 +32,9 @@ const live=build().replace(/connect-src [^"]+/, "connect-src 'self'; worker-src 
 .replace('/* LOCAL FEED */',()=>read('replay/atas-audit.js')+'\n'+read('replay/rithmic.js'));
 assert(live.includes("connect-src 'self'")&&live.includes('const ritToken=')&&live.includes('function ritSelect('));
 if(mode==='--local-feed'){emit(local+'/rithmic.html',live);process.exit(0)}
-const hosted=build().replace('<html lang="zh-Hant">','<html lang="zh-Hant" class="hosted">')
+const recovery='const createBtcRecovery=(()=>{const module={exports:{}};\n'+read('replay/sweep-engine.cjs')+
+  '\nconst make=module.exports.create;\n'+read('replay/btc-recovery.cjs')+'\nreturn render=>btcRecovery(make,render)})();';
+const hosted=build().replace('/* BTC RECOVERY */',()=>recovery).replace('<html lang="zh-Hant">','<html lang="zh-Hant" class="hosted">')
 .replace(/<option value="cme">[^<]*<\/option>/,'').replaceAll('ESZ5','BTCUSDT').replaceAll('2025-09-22','最近 30 日')
 .replace('重新開啟仍預設離線。','重新開啟會向 Binance 讀取最近 30 日行情。')
 .replace(/<p><strong>(?:119 口案例|本機行情庫|切換來源|事件回測|條件研究|偵測設定|時段與儲存|DOM|量／Δ 與雙圖|AVWAP|熱圖|成交分佈|下方訂單流事件表)<\/strong>.*?<\/p>/g,'')
