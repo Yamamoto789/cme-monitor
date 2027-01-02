@@ -164,26 +164,28 @@ function createReport(started,seconds){
 
 async function main(){
   const mode=process.env.CME_AUDIT_RUNTIME||'node';
-  if(!['node','chrome'].includes(mode))throw Error();
+  if(!['node','chrome'].includes(mode)||process.env.CME_SWEEP_STUDY==='1'&&mode!=='node')throw Error();
   const url=new URL(readFileSync(0,'utf8').trim());
   const seconds=Number(process.env.CME_SAMPLE_SECONDS),duration=Number(process.env.CME_SESSION_SECONDS);
   if(url.protocol!=='http:'||url.hostname!=='127.0.0.1'||!url.port||!url.hash||
     !Number.isInteger(seconds)||seconds<10||seconds>600||!Number.isInteger(duration)||
     duration<seconds+130||duration>100800)throw Error();
   const browser=mode==='chrome'&&await require('playwright').chromium.launch({channel:'chrome',headless:true,args:['--enable-precise-memory-info']});
-  let page,runner;
+  let page,runner,summary;
   try{
     if(browser){
       page=await browser.newPage({viewport:{width:1440,height:920},serviceWorkers:'block'});
       await page.route('**/*',req=>new URL(req.request().url()).origin===url.origin?req.continue():req.abort());
       await page.goto(url.href);
     }else runner=await require('./atas-node.cjs').start(url,sampleDesk);
+    if(runner?.studying())summary=require('./sweep-summary.cjs').publisher(url);
     const started=Date.now(),{report,accept}=createReport(started,seconds);
     let next=0,previous='';
     const emit=phase=>console.log('SESSION '+JSON.stringify({...report,runtime:mode,phase,at:new Date().toISOString(),
       scoredSeconds:report.eligible*seconds,wallSeconds:Math.floor((Date.now()-started)/1000)}));
     while(Date.now()-started<duration*1000){
       await delay(1000);
+      if(summary&&!await summary.update(runner.studying()))break;
       const v=runner?runner.sample(seconds):await page.evaluate(sampleDesk,seconds);
       accept(v);
       if(Date.now()>=next||v.window||v.phase!==previous){
@@ -192,10 +194,11 @@ async function main(){
       previous=v.phase;
     }
     emit('finished');
-    if(!report.eligible)process.exitCode=1;
+    if(!report.eligible&&!summary)process.exitCode=1;
   }finally{
     if(page)await page.evaluate(()=>ritEnd()).catch(()=>{});
     runner?.close();
+    await summary?.close();
     if(browser)await browser.close();
   }
 }

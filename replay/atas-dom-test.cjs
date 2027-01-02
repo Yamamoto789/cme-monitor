@@ -5,7 +5,7 @@ const {createContext,runInContext}=require('node:vm'),assert=require('node:asser
 const TOGGLES=['ritIceOn','ritSweepOn','ritChainOn'];
 const ROW=27.4,VIEW=370; // Any row height works. The ladder has to measure it.
 
-function page(blank,atas){
+function page(blank,atas,study=null){
   const ops={made:0,moved:0,text:0,style:0,html:0,scroll:0},ids={},timers=[],workers=[],markup=[],calls=[];
   let clock=1_800_000_000_000,scrolled=0;
   class El {
@@ -29,18 +29,18 @@ function page(blank,atas){
     closest(tag){let el=this;while(el&&el.tag!==tag)el=el.parent;return el??null}
     replaceChildren(...k){this.kids=k} get selectedOptions(){return [this.kids[0]]}
     setAttribute(k,v){(this.attrs??={})[k]=v} scrollIntoView(){calls.push('reveal')}
-    insertAdjacentHTML(at,html){markup.push(html)} append(){} click(){}
+    insertAdjacentHTML(at,html){markup.push(html)} append(...k){if(study)this.kids.push(...k)} before(el){ids.study=el} click(){}
   }
   const $=id=>{if(!ids[id]){ids[id]=new El();ids[id].id=id}return ids[id]};
   for(const id of ['ritShow',...(atas?TOGGLES:[])])$(id).checked=true;
   class Clock extends Date{static now(){return clock}}
   const context=createContext({$,Map,Set,Date:Clock,console:{warn(){}},
     location:{hash:'#test',host:'test'},history:{replaceState(){}},window:{addEventListener(){}},
-    document:{documentElement:{dataset:atas?{atas}:{}},body:new El(),hidden:false,getElementById:$,createElement:t=>{ops.made++;return new El(t)}},
+    document:{querySelector:s=>s==='meta[name="nq-study"]'&&study,documentElement:{dataset:atas?{atas}:{}},body:new El(),hidden:false,getElementById:$,createElement:t=>{ops.made++;return new El(t)}},
     Option:class{constructor(text,value){const el=new El('option');el.data=text;el.value=value;return el}},
     Worker:class{constructor(){workers.push(this);this.sent=[]} postMessage(v){this.sent.push(v)} terminate(){this.dead=true}},
     setInterval:(fn,ms)=>timers.push({fn,ms}),clearInterval:id=>{if(id)timers[id-1].dead=true},setTimeout:()=>1,clearTimeout(){},
-    fetch:async()=>({ok:true}),AbortSignal:{timeout(){}},layers:{},cvdAnchor:null,workspace:{notes:{}},r:{},stocked:false,gridRenderer:{name:'test'},
+    fetch:async url=>({ok:true,json:async()=>url==='/sweep-study'?study:null}),AbortSignal:{timeout(){}},layers:{},cvdAnchor:null,workspace:{notes:{}},r:{},stocked:false,gridRenderer:{name:'test'},
     resetFootprint(){},config(){},loadDesk(){},saveDesk(){},paintFootprint(){calls.push('paint')},draw(){calls.push('draw')},
     fp:{g:null},focusDesk:{state:{targets:[]}},setFpRight:(...a)=>calls.push(['right',...a]),fpPalettes:[['#sell','#buy']],
     precise:t=>'~'+t,sideName:s=>s==='B'?'買':'賣',qty:n=>n.toLocaleString('en-US'),num:n=>n.toLocaleString('en-US'),coreMode:()=>true,
@@ -715,7 +715,16 @@ function audit(blank){
   assert.equal(match([h],[{...h,side:'A'}]),0);
   console.log('PASS locally isolated MBP, independent references, delayed updates, matching, gaps and reset');
 }
-import('ts-blank-space').then(({default:blank})=>{
+import('ts-blank-space').then(async({default:blank})=>{
+  const sample=page(blank,'NQ',{at:1800000000000,latest:{symbol:'NQH7',observed:1800000000000,
+    reason:'預測續漲',refill:.15,speed:12,efficiency:.9},rows:[
+    {symbol:'NQH7',kind:'sweep',name:'prediction',n:2,wins:1,sum:4,lag:1100,skipped:3,pending:1,excluded:0},
+    {symbol:'NQM7',kind:'sweep',name:'price',n:99,wins:99,sum:100}]});
+  sample.read("rit.feed={symbol:'NQH7'}");
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.match(sample.ids.study.textContent,/預測續漲.*補回 15%.*1\/2 同向.*略過 3/);
+  assert.doesNotMatch(sample.ids.study.textContent,/99/);
+  assert.equal(page(blank,'NQ').ids.study,undefined);
   const p=page(blank,'NQ'),rows=book(4);
   rows[0][3]=rows[0][4]=null;
   p.push(rows,{chartMs:p.now()});

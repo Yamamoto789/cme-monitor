@@ -195,6 +195,52 @@ ${atasRoot==='NQ'?'<option value="versions">新舊 MBP 掃單對照 ATAS</option
 document.getElementById('ritBook')!.insertBefore($('scenarioPanel'),document.getElementById('ritHealth'));
 livePanel.open(atasRoot?'ATAS X · MBO':'Rithmic',1,!atasRoot);
 }
+// This is a separate, opt-in, local NQ session. No private rows enter Pages.
+if(!ritAuditOnly&&atasRoot==='NQ'&&document.querySelector?.('meta[name="nq-study"]')){
+  const study=document.createElement('details'),heading=document.createElement('summary');
+  const body=document.createElement('div');
+  heading.textContent='掃單後的方向 · 本機累計';
+  study.open=true;study.append(heading,body);
+  document.getElementById('ritAudit')!.before(study);
+  type Row={symbol:string;kind:string;name:string;n:number;wins:number;sum:number;skipped:number;
+    excluded:number;pending:number;lag:number;lead:number};
+  const labels:Record<string,string>={prediction:'補量判讀',price:'近一秒價格',original:'近期聯合訊號',
+    atas:'跟隨 ATAS 掃單',pairedModel:'配對 · 補量',pairedAtas:'配對 · 跟隨'};
+  const line=(value:string)=>{
+    const el=document.createElement('div');el.textContent=value;el.style.margin='5px 0';body.append(el);
+  };
+  async function refreshStudy(){
+    try{
+      const res=await fetch('/sweep-study',{headers:ritHeaders,cache:'no-store',signal:AbortSignal.timeout(3000)});
+      if(!res.ok)throw Error();
+      const data=await res.json();
+      body.replaceChildren();
+      if(!data)line('正在讀取本機統計');
+      else if(data.error)line('驗證或統計讀取失敗，請檢查終端機');
+      else{
+        line('500 ms 觀察 · 30 秒後中價 · '+ritUtc(data.at)+' UTC');
+        if(Date.now()-data.at>65000)line('統計暫停更新');
+        const rows:Row[]=data.rows.filter((x:Row)=>x.kind==='sweep'&&x.symbol===rit.feed?.symbol);
+        const last=data.latest;
+        if(last&&last.symbol===rit.feed?.symbol){
+          const pct=(n:number|null)=>n===null?'—':Math.round(n*100)+'%';
+          line('上次觀察 '+ritUtc(last.observed)+' UTC · '+last.reason);
+          line('補回 '+pct(last.refill)+' · '+(last.speed===null?'—':last.speed.toFixed(1))+' 口/秒 · 推動效率 '+pct(last.efficiency));
+        }
+        if(!rows.length)line('等待此合約的掃單樣本');
+        for(const r of rows){
+          line(labels[r.name]+'　'+(r.n?r.wins+'/'+r.n+' 同向 · '+(r.sum/r.n).toFixed(1)+' 跳':'尚無已驗訊號'));
+          if(r.name==='pairedModel'&&r.n)line('首次給出方向平均領先 '+Math.round(r.lead/r.n)+' ms（負數為落後）');
+          if(r.name==='prediction')line('略過 '+r.skipped+' · 待驗 '+r.pending+' · 排除 '+r.excluded+
+            (r.n?' · 實際平均 '+Math.round(r.lag/r.n)+' ms':''));
+        }
+        line('配對只算雙方有方向的樣本。跟隨掃單是假設，非 ATAS 預測。未計成本。');
+      }
+    }catch{body.textContent='暫時無法讀取本機驗證結果'}
+    if(!rit.done)setTimeout(refreshStudy,10000);
+  }
+  void refreshStudy();
+}
 let ritAudit:AtasAudit|undefined;
 let ritHeld:AtasAudit|undefined;
 let ritBaseline:AtasBaseline|undefined;

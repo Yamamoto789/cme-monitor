@@ -45,7 +45,16 @@ impl Session {
         self.status = status;
     }
 }
+fn sweep_study(args: &Args) -> bool {
+    args.mode == Mode::Atas
+        && args.atas_root == "NQ"
+        && args.audit
+        && args.session_seconds.is_some()
+        && std::env::var("CME_SWEEP_STUDY").as_deref() == Ok("1")
+}
+
 struct App {
+    study: Mutex<Option<serde_json::Value>>,
     session: Mutex<Session>,
     args: Args,
     host: String,
@@ -128,9 +137,40 @@ async fn data(
         .extend(props.as_object().unwrap().clone());
     Json(response).into_response()
 }
+// Local NQ audit only. Hold aggregate scores in memory, never serve the database.
+async fn study_summary(State(a): State<Shared>, h: HeaderMap) -> Response {
+    if !a.allowed(&h, true, false) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    if !sweep_study(&a.args) {
+        return StatusCode::NOT_FOUND.into_response();
+    }
+    Json(a.study.lock().unwrap().clone()).into_response()
+}
+
+async fn publish_study(State(a): State<Shared>, h: HeaderMap, body: String) -> StatusCode {
+    if !a.allowed(&h, true, true) {
+        return StatusCode::FORBIDDEN;
+    }
+    if !sweep_study(&a.args) {
+        return StatusCode::NOT_FOUND;
+    }
+    if !body.is_empty() {
+        if body.len() > 131072 {
+            return StatusCode::PAYLOAD_TOO_LARGE;
+        }
+        let Ok(summary) = serde_json::from_str::<serde_json::Value>(&body) else {
+            return StatusCode::BAD_REQUEST;
+        };
+        *a.study.lock().unwrap() = Some(summary);
+    }
+    StatusCode::NO_CONTENT
+}
+
 fn router(a: Shared) -> Router {
     Router::new()
         .route("/", get(root))
+        .route("/sweep-study", get(study_summary).post(publish_study))
         .route("/feed/{root}/{epoch}/{cursor}", get(data))
         .route("/stream/{root}", get(push::upgrade))
         .route("/stream-worker.js", get(push::script))
@@ -225,6 +265,7 @@ async fn create(args: Args, html: String) -> Result<(TcpListener, Shared)> {
         .map_err(|_| "無法取得本機位址")?
         .to_string();
     let app = Arc::new(App {
+        study: Mutex::new(None),
         host,
         token: rand::random::<[u8; 32]>()
             .iter()
@@ -275,11 +316,17 @@ pub async fn serve(mut args: Args, credentials: Option<Login>, html: String) -> 
     } else {
         html
     };
+    let study = sweep_study(&args);
+    let html = if study {
+        html.replacen("<title>", "<meta name=\"nq-study\"><title>", 1)
+    } else {
+        html
+    };
     let (listener, a) = create(args, html).await?;
     a.session.lock().unwrap().feed.1 = recorder;
     let url = format!("http://{}/#{}", a.host, a.token);
     let mut browser = None;
-    if a.args.mode != Mode::UiTest && !a.args.audit {
+    if a.args.mode != Mode::UiTest && (!a.args.audit || study) {
         crate::launch(&url)?;
     }
     let worker = if let Some(bridge) = bridge {
@@ -395,6 +442,8 @@ mod tests {
         let url = format!("{origin}/feed/ES/1/2");
         for request in [
             c.get(&url),
+            c.get(format!("{origin}/sweep-study")),
+            c.post(format!("{origin}/sweep-study")).bearer_auth(&a.token),
             c.get(&url)
                 .bearer_auth(&a.token)
                 .header("origin", "https://example.org"),
@@ -405,6 +454,15 @@ mod tests {
         ] {
             assert_eq!(request.send().await.unwrap().status(), 403);
         }
+        assert_eq!(
+            c.get(format!("{origin}/sweep-study"))
+                .bearer_auth(&a.token)
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            404
+        );
         assert!(!*a.started.borrow());
         let response = c.get(&url).bearer_auth(&a.token).send().await.unwrap();
         assert_eq!(response.headers()["cache-control"], "no-store");

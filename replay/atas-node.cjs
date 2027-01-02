@@ -67,9 +67,32 @@ async function start(url,sampleDesk){
   if(!response.ok)throw Error('Gateway unavailable');
   const root=/<html lang="zh-Hant" data-atas="(NQ|ES)">/.exec(await response.text())?.[1];
   const engine=auditEngine(root,sampleDesk);
+  let observer;
+  if(process.env.CME_SWEEP_STUDY==='1'){
+    try{
+      if(root!=='NQ')throw Error('NQ required');
+      const {study}=require('./sweep-study.cjs');
+      const detector=require('./sweep-engine.cjs').create();
+      observer=study(require('./sweep-ledger.cjs').open(),detector);
+      console.error('NQ 掃單驗證已開啟 · 僅保存本機事件與結果');
+    }catch(e){engine.close();throw e}
+  }
+  const receiver=observer?{
+    accept(d){
+      const now=Date.now();
+      engine.accept(d);
+      if(observer)try{observer.accept(d,now)}catch(e){
+        console.error('掃單驗證已停止，原比對繼續',e.name,e.code);
+        try{observer.close()}catch{}
+        observer=null;
+      }
+    },
+    reset(){engine.reset();observer?.reset('transport')}
+  }:engine;
   let stop;
-  try{stop=stream(url,root,engine)}catch(e){engine.close();throw e}
+  try{stop=stream(url,root,receiver)}catch(e){engine.close();observer?.close();throw e}
   return {
+    studying:()=>!!observer,
     sample(seconds){
       const v=engine.sample(seconds);
       // No paint, no frame latency, no heatmap history in this mode.
@@ -77,7 +100,7 @@ async function start(url,sampleDesk){
       v.health.heap=process.memoryUsage().heapUsed;
       return v;
     },
-    close(){stop();engine.close()}
+    close(){stop();engine.close();observer?.close()}
   };
 }
 module.exports={auditEngine,stream,start};
